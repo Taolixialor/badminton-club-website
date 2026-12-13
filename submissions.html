@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin Dashboard - Badminton Club UW-Oshkosh</title>
+<link rel="icon" href="club-logo.png" type="image/png">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --primary: #F2B705;
+    --sky: #65C4ED;
+    --crimson: #B51E35;
+    --ice: #EAF7FC;
+    --white: #ffffff;
+    --dark: #292929;
+    --gray: #5b6470;
+    --shadow: 0 20px 50px rgba(0,0,0,0.10);
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Poppins', system-ui, sans-serif;
+    color: #292929;
+    background: #f4f7f9;
+    line-height: 1.6;
+  }
+  a { text-decoration: none; color: inherit; }
+  ul { list-style: none; }
+
+  /* Login gate */
+  .login-gate {
+    position: fixed; inset: 0; z-index: 1000;
+    background: linear-gradient(135deg, #F2B705, #65C4ED);
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+  }
+  .login-card {
+    background: #fff; border-radius: 20px; padding: 40px 36px;
+    width: 100%; max-width: 420px; box-shadow: 0 30px 70px rgba(0,0,0,0.2);
+    text-align: center;
+  }
+  .login-card img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 3px solid #F2B705; margin: 0 auto 16px; }
+  .login-card h2 { font-size: 1.4rem; margin-bottom: 6px; }
+  .login-card p { color: #5b6470; font-size: 0.92rem; margin-bottom: 22px; }
+  .login-card input {
+    width: 100%; padding: 13px 18px; border: 1px solid #d1d5db; border-radius: 12px;
+    font-family: inherit; font-size: 1rem; margin-bottom: 14px; outline: none;
+  }
+  .login-card input:focus { border-color: #F2B705; }
+  .login-btn {
+    width: 100%; background: #F2B705; color: #292929; border: none; padding: 14px;
+    border-radius: 12px; font-weight: 700; font-size: 1rem; cursor: pointer;
+  }
+  .login-btn:hover { background: #e0a800; }
+  .login-err { color: #B51E35; font-size: 0.9rem; min-height: 1.4em; margin-top: 12px; }
+
+  /* Header */
+  header { background: #fff; border-bottom: 1px solid #e5e7eb; position: sticky; top: 0; z-index: 100; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; padding: 14px 5%; flex-wrap: wrap; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 1.3rem; }
+  .brand img { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; border: 2px solid #F2B705; }
+  .brand .b-gold { color: #946200; }
+  .brand .b-dark { color: #292929; }
+  .logout-btn { background: #B51E35; color: #fff; border: none; padding: 9px 20px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+  .logout-btn:hover { background: #99182c; }
+
+  main { max-width: 1100px; margin: 0 auto; padding: 30px 5%; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 26px; border-bottom: 1px solid #e5e7eb; }
+  .tab { padding: 12px 24px; font-weight: 700; color: #5b6470; cursor: pointer; border-bottom: 3px solid transparent; background: none; border-top: none; border-left: none; border-right: none; font-size: 1rem; }
+  .tab.active { color: #292929; border-bottom-color: #F2B705; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* Stats */
+  .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 26px; }
+  .stat-card { background: #fff; padding: 22px; border-radius: var(--radius); text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,0.05); border: 1px solid #eef0f3; }
+  .stat-card .num { font-size: 2.2rem; font-weight: 800; color: #F2B705; }
+  .stat-card .lbl { color: #5b6470; font-size: 0.9rem; }
+
+  /* Tables */
+  .table-wrap { background: #fff; border-radius: var(--radius); overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,0.05); border: 1px solid #eef0f3; }
+  table { width: 100%; border-collapse: collapse; }
+  th { background: #292929; color: #fff; text-align: left; padding: 13px 16px; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.5px; }
+  td { padding: 13px 16px; border-bottom: 1px solid #eef0f3; font-size: 0.92rem; vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  .type-badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; }
+  .type-membership { background: #F2B705; color: #292929; }
+  .type-contact { background: #65C4ED; color: #292929; }
+  .empty-state { text-align: center; padding: 60px 20px; color: #5b6470; }
+  .empty-state h3 { color: #292929; font-size: 1.4rem; margin-bottom: 8px; }
+
+  /* Event form */
+  .btn-primary { background: #F2B705; color: #292929; border: none; padding: 10px 22px; border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.95rem; }
+  .btn-primary:hover { background: #e0a800; }
+  .btn-danger { background: #B51E35; color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.85rem; }
+  .btn-danger:hover { background: #99182c; }
+  .btn-edit { background: #65C4ED; color: #292929; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.85rem; margin-right: 6px; }
+  .btn-edit:hover { background: #4fb3df; }
+
+  .event-form { background: #fff; border-radius: var(--radius); padding: 26px; box-shadow: 0 8px 24px rgba(0,0,0,0.05); border: 1px solid #eef0f3; margin-bottom: 22px; display: none; }
+  .event-form.open { display: block; }
+  .event-form h3 { margin-bottom: 18px; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .field label { display: block; font-size: 0.85rem; font-weight: 700; margin-bottom: 5px; }
+  .field input, .field textarea { width: 100%; padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 10px; font-family: inherit; font-size: 0.95rem; outline: none; }
+  .field input:focus, .field textarea:focus { border-color: #F2B705; }
+  .field-full { grid-column: 1 / -1; }
+  .form-actions { margin-top: 18px; display: flex; gap: 10px; }
+  .form-msg { margin-top: 12px; font-weight: 600; min-height: 1.4em; }
+  .form-msg.ok { color: #1b5e20; }
+  .form-msg.err { color: #B51E35; }
+</style>
+</head>
+<body>
+
+<!-- Login gate -->
+<div class="login-gate" id="loginGate">
+  <div class="login-card">
+    <img src="club-logo.png" alt="Club logo">
+    <h2>Owner Access</h2>
+    <p>Submissions are private. Sign in to view the club dashboard.</p>
+    <input type="text" id="loginUsername" placeholder="Username" autocomplete="username">
+    <input type="password" id="loginPassword" placeholder="Password" autocomplete="current-password">
+    <button class="login-btn" id="loginBtn">Sign In</button>
+    <div class="login-err" id="loginErr"></div>
+  </div>
+</div>
+
+<header>
+  <div class="topbar">
+    <div class="brand">
+      <img src="club-logo.png" alt="Club logo">
+      <span><span class="b-gold">Badminton Club</span> <span class="b-dark">UW-Oshkosh</span></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:14px;">
+      <a href="index.html" style="color:#5b6470;font-weight:600;">← Back to website</a>
+      <button class="logout-btn" id="logoutBtn">Log Out</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="tabs">
+    <button class="tab active" data-tab="submissions">Submissions</button>
+    <button class="tab" data-tab="events">Events</button>
+  </div>
+
+  <!-- Submissions tab -->
+  <div class="tab-panel active" id="panel-submissions">
+    <div class="stats-row" id="statsRow"></div>
+    <div id="submissionsContainer"></div>
+  </div>
+
+  <!-- Events tab -->
+  <div class="tab-panel" id="panel-events">
+    <div style="margin-bottom:18px;">
+      <button class="btn-primary" id="showEventForm">+ Add Event</button>
+    </div>
+    <div class="event-form" id="eventForm">
+      <h3 id="eventFormTitle">Add Event</h3>
+      <div class="form-grid">
+        <div class="field field-full"><label>Event Name</label><input id="evName" placeholder="e.g. Friday Practice"></div>
+        <div class="field"><label>Date (YYYY-MM-DD)</label><input id="evDate" placeholder="2027-01-15"></div>
+        <div class="field"><label>Start Time</label><input id="evStart" placeholder="5:00 PM"></div>
+        <div class="field"><label>End Time</label><input id="evEnd" placeholder="7:00 PM"></div>
+        <div class="field"><label>Location</label><input id="evLocation" placeholder="Albee Hall 0115"></div>
+        <div class="field field-full"><label>Description</label><textarea id="evDescription" rows="3" placeholder="Optional description"></textarea></div>
+      </div>
+      <div class="form-actions">
+        <button class="btn-primary" id="saveEventBtn">Save Event</button>
+        <button class="btn-danger" id="cancelEventBtn">Cancel</button>
+      </div>
+      <div class="form-msg" id="eventFormMsg"></div>
+    </div>
+    <div id="eventsContainer"></div>
+  </div>
+</main>
+
+<script>
+  // Session token (stored in sessionStorage so it clears when the tab closes).
+  const TOKEN_KEY = 'badminton_admin_session';
+  let editingEventId = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function getToken() { return sessionStorage.getItem(TOKEN_KEY); }
+  function setToken(t) { sessionStorage.setItem(TOKEN_KEY, t); }
+  function clearToken() { sessionStorage.removeItem(TOKEN_KEY); }
+
+  async function api(method, path, payload, token) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const res = await fetch(path, {
+      method: method,
+      headers: headers,
+      body: payload ? JSON.stringify(payload) : undefined
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  // --- Login gate ---
+  function showLogin() { $('loginGate').style.display = 'flex'; }
+  function hideLogin() { $('loginGate').style.display = 'none'; }
+
+  async function handleLogin() {
+    const username = $('loginUsername').value.trim();
+    const password = $('loginPassword').value;
+    const err = $('loginErr');
+    err.textContent = '';
+    if (!username || !password) { err.textContent = 'Enter a username and password.'; return; }
+    const { ok, data } = await api('POST', '/api/admin/login', { username, password });
+    if (ok) {
+      setToken(data.token);
+      hideLogin();
+      await refreshAll();
+    } else {
+      err.textContent = data.error || 'Incorrect username or password.';
+    }
+  }
+
+  async function handleLogout() {
+    const token = getToken();
+    if (token) { await api('POST', '/api/admin/logout', {}, token); }
+    clearToken();
+    showLogin();
+  }
+
+  // --- Submissions ---
+  async function loadSubmissions() {
+    const token = getToken();
+    const { ok, status, data } = await api('GET', '/api/admin/submissions', null, token);
+    if (!ok) {
+      if (status === 401) { showLogin(); }
+      return;
+    }
+    const subs = data.submissions || [];
+    const totals = data.totals || { memberships: 0, messages: 0, total: 0 };
+    $('statsRow').innerHTML = `
+      <div class="stat-card"><div class="num">${totals.total}</div><div class="lbl">Total Submissions</div></div>
+      <div class="stat-card"><div class="num">${totals.memberships}</div><div class="lbl">Membership Sign-ups</div></div>
+      <div class="stat-card"><div class="num">${totals.messages}</div><div class="lbl">Contact Messages</div></div>
+    `;
+    const container = $('submissionsContainer');
+    if (!subs.length) {
+      container.innerHTML = '<div class="empty-state"><h3>No submissions yet</h3><p>Membership sign-ups and contact messages will appear here.</p></div>';
+      return;
+    }
+    container.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th>Type</th><th>Name</th><th>Email</th><th>Date &amp; Time</th><th>Details</th></tr></thead>
+      <tbody>
+        ${subs.map(s => {
+          const isMembership = s.type === 'Membership Sign-Up';
+          const badge = isMembership ? 'type-membership' : 'type-contact';
+          const label = isMembership ? 'Membership' : 'Contact';
+          let details = '';
+          if (isMembership) {
+            details = `<strong>Role:</strong> ${escapeHtml(s.details.role)}<br><strong>Skill:</strong> ${escapeHtml(s.details.skill_level)}`;
+          } else {
+            details = `<strong>Subject:</strong> ${escapeHtml(s.details.subject)}<br><strong>Message:</strong> ${escapeHtml(s.details.message)}`;
+          }
+          return `<tr>
+            <td><span class="type-badge ${badge}">${label}</span></td>
+            <td>${escapeHtml(s.name)}</td>
+            <td>${escapeHtml(s.email)}</td>
+            <td>${new Date(s.created_at).toLocaleString()}</td>
+            <td>${details}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table></div>`;
+  }
+
+  // --- Events ---
+  async function loadEvents() {
+    const token = getToken();
+    const { ok, status, data } = await api('GET', '/api/admin/events', null, token);
+    if (!ok) {
+      if (status === 401) { showLogin(); }
+      return;
+    }
+    const events = data.events || [];
+    const container = $('eventsContainer');
+    if (!events.length) {
+      container.innerHTML = '<div class="empty-state"><h3>No events yet</h3><p>Add a practice session or tournament to get started.</p></div>';
+      return;
+    }
+    container.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th>Name</th><th>Date</th><th>Start</th><th>End</th><th>Location</th><th>Actions</th></tr></thead>
+      <tbody>
+        ${events.map(ev => `<tr>
+          <td><strong>${escapeHtml(ev.name)}</strong></td>
+          <td>${escapeHtml(ev.event_date)}</td>
+          <td>${escapeHtml(ev.start_time)}</td>
+          <td>${escapeHtml(ev.end_time || '—')}</td>
+          <td>${escapeHtml(ev.location || '—')}</td>
+          <td>
+            <button class="btn-edit" onclick="editEvent(${ev.id})">Edit</button>
+            <button class="btn-danger" onclick="deleteEvent(${ev.id})">Delete</button>
+          </td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+  }
+
+  function resetEventForm() {
+    $('evName').value = ''; $('evDate').value = ''; $('evStart').value = '';
+    $('evEnd').value = ''; $('evLocation').value = ''; $('evDescription').value = '';
+    editingEventId = null;
+    $('eventFormTitle').textContent = 'Add Event';
+    $('eventForm').classList.remove('open');
+  }
+
+  async function saveEvent() {
+    const token = getToken();
+    const payload = {
+      name: $('evName').value,
+      event_date: $('evDate').value,
+      start_time: $('evStart').value,
+      end_time: $('evEnd').value,
+      location: $('evLocation').value,
+      description: $('evDescription').value
+    };
+    const msg = $('eventFormMsg');
+    msg.className = 'form-msg';
+    if (!payload.name || !payload.event_date || !payload.start_time) {
+      msg.className = 'form-msg err'; msg.textContent = 'Name, date, and start time are required.';
+      return;
+    }
+    let res;
+    if (editingEventId) {
+      res = await api('PUT', '/api/admin/events/' + editingEventId, payload, token);
+    } else {
+      res = await api('POST', '/api/admin/events', payload, token);
+    }
+    if (res.ok) {
+      msg.className = 'form-msg ok'; msg.textContent = 'Event saved.';
+      resetEventForm();
+      await loadEvents();
+    } else {
+      msg.className = 'form-msg err'; msg.textContent = res.data.error || 'Failed to save event.';
+    }
+  }
+
+  window.editEvent = async function(id) {
+    const token = getToken();
+    const { ok, data } = await api('GET', '/api/admin/events', null, token);
+    if (!ok) return;
+    const ev = (data.events || []).find(e => e.id === id);
+    if (!ev) return;
+    editingEventId = id;
+    $('evName').value = ev.name || '';
+    $('evDate').value = ev.event_date || '';
+    $('evStart').value = ev.start_time || '';
+    $('evEnd').value = ev.end_time || '';
+    $('evLocation').value = ev.location || '';
+    $('evDescription').value = ev.description || '';
+    $('eventFormTitle').textContent = 'Edit Event';
+    $('eventForm').classList.add('open');
+    $('eventFormMsg').textContent = '';
+    $('eventFormMsg').className = 'form-msg';
+  };
+
+  window.deleteEvent = async function(id) {
+    if (!confirm('Delete this event?')) return;
+    const token = getToken();
+    const res = await api('DELETE', '/api/admin/events/' + id, null, token);
+    if (res.ok) { await loadEvents(); }
+  };
+
+  async function refreshAll() {
+    await loadSubmissions();
+    await loadEvents();
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str == null ? '' : String(str);
+    return div.innerHTML;
+  }
+
+  // --- Wire up ---
+  $('loginBtn').addEventListener('click', handleLogin);
+  $('loginPassword').addEventListener('keypress', (e) => { if (e.key === 'Enter') handleLogin(); });
+  $('logoutBtn').addEventListener('click', handleLogout);
+
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      tab.classList.add('active');
+      $('panel-' + tab.dataset.tab).classList.add('active');
+    });
+  });
+
+  $('showEventForm').addEventListener('click', () => {
+    resetEventForm();
+    $('eventForm').classList.add('open');
+  });
+  $('cancelEventBtn').addEventListener('click', resetEventForm);
+  $('saveEventBtn').addEventListener('click', saveEvent);
+
+  // On load: require a valid session.
+  (async function init() {
+    const token = getToken();
+    if (token) {
+      const { ok } = await api('GET', '/api/admin/submissions', null, token);
+      if (ok) { hideLogin(); await refreshAll(); return; }
+    }
+    showLogin();
+  })();
+</script>
+
+</body>
+</html>

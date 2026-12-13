@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Badminton Schedule - Badminton Club UW-Oshkosh</title>
+<meta name="description" content="Badminton Club at UW-Oshkosh — view upcoming badminton sessions, tournaments, and club events at Albee Hall. Free to play.">
+<link rel="icon" href="club-logo.png" type="image/png">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --primary: #F2B705;      /* Badminton Gold */
+    --sky: #65C4ED;          /* Sky Blue */
+    --crimson: #B51E35;      /* Crimson Red */
+    --ice: #EAF7FC;          /* Ice Blue */
+    --white: #ffffff;
+    --dark: #292929;         /* Charcoal */
+    --gray: #5b6470;
+    --gold-dark: #946200;
+    --sky-dark: #1f6f99;
+    --light: #EAF7FC;
+    --shadow: 0 20px 50px rgba(0,0,0,0.08);
+    --radius: 20px;
+    --footer-bg: #EAF7FC;
+    --primary-dark: #65C4ED;
+    --accent: #F2B705;
+    --accent-dark: #946200;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+    color: #292929;
+    line-height: 1.7;
+    background: var(--white);
+    overflow-x: hidden;
+  }
+  img { max-width: 100%; display: block; }
+  a { text-decoration: none; color: inherit; }
+  ul { list-style: none; }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+    background: rgba(255,255,255,0.95);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(0,0,0,0.06);
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 16px 5%;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-weight: 800;
+    font-size: 1.6rem;
+    letter-spacing: -0.5px;
+  }
+  .logo .brand-gold { color: #946200; }
+  .logo .brand-charcoal { color: #292929; }
+  .logo-img {
+    width: 64px; height: 64px;
+    border-radius: 50%;
+    object-fit: contain;
+    border: 3px solid var(--accent);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+    background: var(--white);
+  }
+  nav ul { display: flex; gap: 34px; align-items: center; }
+  nav a {
+    font-size: 1rem;
+    font-weight: 600;
+    color: #292929;
+    padding: 10px 0;
+    position: relative;
+    transition: color 0.2s;
+  }
+  nav a::after {
+    content: ''; position: absolute; bottom: 0; left: 0; width: 0%;
+    height: 2px; background: var(--accent-dark); transition: width 0.25s;
+  }
+  nav a:hover { color: var(--accent-dark); }
+  nav a:hover::after { width: 100%; }
+  .btn-cta {
+    background: var(--primary);
+    color: #292929;
+    padding: 11px 26px;
+    border-radius: 34px;
+    font-weight: 700;
+    font-size: 1rem;
+    transition: transform 0.2s, background 0.2s;
+    display: inline-block;
+  }
+  .btn-cta:hover { background: var(--primary-dark); transform: translateY(-1px); color: #292929; }
+  .mobile-menu-btn { display: none; background: none; border: none; font-size: 1.6rem; color: var(--primary-dark); cursor: pointer; }
+
+  .hero {
+    background: linear-gradient(135deg, #F2B705 0%, #65C4ED 100%);
+    color: #292929;
+    padding: 80px 5% 60px;
+    text-align: center;
+  }
+  .hero h1 { font-size: clamp(2.4rem, 6vw, 3.8rem); font-weight: 800; margin-bottom: 12px; letter-spacing: -1px; line-height: 1.05; color: #292929; }
+  .hero-subtitle { font-size: clamp(1.1rem, 1.4vw, 1.3rem); color: #B51E35; font-weight: 700; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 1px; }
+  .hero p { font-size: clamp(1.05rem, 1.4vw, 1.25rem); color: #292929; max-width: 700px; margin: 0 auto 30px; }
+
+  section { padding: 80px 5%; }
+  .section-header { text-align: center; margin-bottom: 64px; }
+  .section-header h2 { font-size: 2.6rem; margin-bottom: 16px; color: #292929; letter-spacing: -0.5px; }
+  .section-header::after {
+    content: ''; display: block; width: 70px; height: 6px;
+    background: linear-gradient(90deg, var(--primary), var(--accent-dark));
+    margin: 16px auto 0; border-radius: 4px;
+  }
+  .section-header p { color: var(--gray); max-width: 680px; margin: 0 auto; font-size: 1.1rem; }
+
+  .calendar-nav {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 30px;
+    padding: 0 5%;
+  }
+  .calendar-nav-btn {
+    background: var(--primary-dark);
+    color: #292929;
+    border: none;
+    padding: 10px 20px;
+    border-radius: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 1rem;
+  }
+  .calendar-nav-btn:hover { background: var(--primary); }
+  .calendar-month-year {
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: #292929;
+  }
+
+  .calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 0;
+    background: var(--white);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    border: 1px solid rgba(0,0,0,0.06);
+    overflow: hidden;
+  }
+  .calendar-weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    background: #65C4ED;
+    color: #292929;
+  }
+  .calendar-weekday {
+    padding: 14px;
+    text-align: center;
+    font-weight: 700;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .calendar-days {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+  }
+  .calendar-day {
+    padding: 16px;
+    text-align: center;
+    position: relative;
+    min-height: 120px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    border-bottom: 1px solid #f3f4f6;
+    border-right: 1px solid #f3f4f6;
+  }
+  .calendar-day:nth-child(7n) { border-right: none; }
+  .calendar-day.empty { background: #fafafa; }
+  .calendar-day-number {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: #292929;
+    margin-bottom: 8px;
+    line-height: 1;
+  }
+  .calendar-day.today {
+    background: var(--primary);
+    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 800;
+    color: #292929;
+  }
+  .calendar-events {
+    flex: 1;
+    overflow: hidden;
+  }
+  .calendar-event {
+    background: var(--primary-dark);
+    color: #292929;
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 6px;
+    border-radius: 4px;
+    margin-bottom: 3px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: block;
+  }
+
+  .info-box {
+    background: var(--light);
+    border-left: 6px solid var(--primary);
+    padding: 24px 32px;
+    border-radius: 0 var(--radius) var(--radius) 0;
+    margin-bottom: 40px; font-size: 1rem; color: #292929;
+  }
+  .info-box strong { color: var(--primary-dark); }
+
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--primary-dark);
+    font-weight: 600;
+    text-decoration: none;
+    margin-bottom: 30px;
+  }
+  .back-link:hover { color: var(--primary); }
+
+  @media (max-width: 768px) {
+    section { padding: 60px 5%; }
+    .hero { padding: 80px 5% 60px; }
+    .hero-logo-wrap { width: 160px; height: 160px; }
+    .calendar-grid { font-size: 0.8rem; }
+    .calendar-day { padding: 10px; min-height: 90px; }
+    .calendar-day-number { font-size: 0.95rem; }
+    .calendar-event { font-size: 0.65rem; padding: 2px 5px; }
+  }
+  .curve-divider {
+    position: relative;
+    width: 100%;
+    height: 80px;
+    overflow: hidden;
+    margin: 0;
+    line-height: 0;
+    background: var(--white);
+  }
+  .curve-divider svg.curve-path {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .curve-divider .shuttle {
+    position: absolute;
+    right: 8%;
+    top: 8px;
+    width: 30px;
+    height: 34px;
+    color: #F2B705;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="topbar">
+    <div class="logo"><img src="club-logo.png" alt="Club Logo" class="logo-img"><span><span class="brand-gold">Badminton Club</span> <span class="brand-charcoal">UW-Oshkosh</span></span></div>
+    <nav id="mainNav">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="index.html#about">About</a></li>
+        <li><a href="index.html#leadership">Leadership</a></li>
+        <li><a href="index.html#membership">Join</a></li>
+        <li><a href="index.html#contact">Contact</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<section class="hero">
+  <h1>Badminton Schedule</h1>
+  <p class="hero-subtitle">Spring 2027 Semester</p>
+  <p>View upcoming badminton sessions, tournaments, and club events at Albee Hall.</p>
+</section>
+
+<!-- Shuttlecock flight-path divider before Calendar -->
+<div class="curve-divider">
+  <svg class="curve-path" viewBox="0 0 1440 80" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0,58 C240,18 420,74 640,46 C860,18 1080,66 1330,42" fill="none" stroke="#65C4ED" stroke-width="3" opacity="0.55"/>
+    <path d="M0,68 C300,30 560,80 900,52 C1120,34 1280,40 1410,30" fill="none" stroke="#F2B705" stroke-width="3"/>
+  </svg>
+  <svg class="shuttle" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 1.5C9.6 4.6 6.8 8.2 5.2 11.8c2.9-.5 5-1.5 6.8-2.9 1.8 1.4 3.9 2.4 6.8 2.9C17.2 8.2 14.4 4.6 12 1.5z"/>
+    <path d="M12 8.9c-.9 2.3-2.2 4.1-4 5.4 2.4.9 5.6.9 8 0-1.8-1.3-3.1-3.1-4-5.4z"/>
+  </svg>
+</div>
+
+<section class="container">
+  <a href="index.html" class="back-link">← Back to Home</a>
+
+  <div class="calendar-nav">
+    <button class="calendar-nav-btn" id="prevMonth">← Previous Month</button>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <div class="calendar-month-year" id="calendarMonthYear">January 2027</div>
+      <button class="calendar-nav-btn" id="todayBtn">Today</button>
+      <select id="monthSelect" style="padding:6px 10px;border-radius:8px;border:1px solid #d1d5db;background:#fff;">
+        <option value="0">January</option><option value="1">February</option><option value="2">March</option>
+        <option value="3">April</option><option value="4">May</option><option value="5">June</option>
+        <option value="6">July</option><option value="7">August</option><option value="8">September</option>
+        <option value="9">October</option><option value="10">November</option><option value="11">December</option>
+      </select>
+      <select id="yearSelect" style="padding:6px 10px;border-radius:8px;border:1px solid #d1d5db;background:#fff;"></select>
+    </div>
+    <button class="calendar-nav-btn" id="nextMonth">Next Month →</button>
+  </div>
+
+  <div id="noEventsMsg" style="text-align:center;color:var(--gray);margin:30px 0;font-size:1.1rem;display:none;">
+    No upcoming sessions have been scheduled yet. Follow our Instagram page for the latest updates.
+  </div>
+
+  <div class="info-box">
+    <strong>Location:</strong> Albee Hall 0115, UW-Oshkosh Campus<br>
+    <strong>Cost:</strong> Free — no court fees, no membership dues<br>
+    <strong>How we schedule:</strong> We run an Instagram poll 2–3 days before each session. Members vote on the best day. Exact dates are confirmed after the poll.
+  </div>
+
+  <div class="calendar-grid" id="calendarGrid"></div>
+</section>
+
+<script>
+  // Events are loaded from the Python backend (SQLite database) via the API.
+  let data = { events: [] };
+
+  function $(id) { return document.getElementById(id); }
+
+  // Initialize currentDate to January 2027 (Spring 2027 semester)
+  let currentDate = new Date(2027, 0, 1); // January 2027
+
+  // Chicago timezone helper
+  function toChicagoDate(date) {
+    return new Date(date.toLocaleString('en-US', { timeZone: 'America/Chicago' }));
+  }
+
+  function getChicagoDateParts(date) {
+    const chicago = toChicagoDate(date);
+    return {
+      year: chicago.getFullYear(),
+      month: chicago.getMonth(),
+      day: chicago.getDate(),
+      dateStr: (chicago.getMonth() + 1) + '/' + chicago.getDate() + '/' + chicago.getFullYear()
+    };
+  }
+
+  function render() {
+    document.documentElement.style.setProperty('--primary', '#F2B705');
+    document.documentElement.style.setProperty('--accent', '#F2B705');
+    document.documentElement.style.setProperty('--primary-dark', '#65C4ED');
+    document.documentElement.style.setProperty('--accent-dark', '#946200');
+    document.documentElement.style.setProperty('--light', '#EAF7FC');
+    document.documentElement.style.setProperty('--dark', '#292929');
+
+    const calendarGrid = $('calendarGrid');
+    const monthYear = $('calendarMonthYear');
+    if (!calendarGrid || !monthYear) return;
+
+    const parts = getChicagoDateParts(currentDate);
+    const year = parts.year;
+    const month = parts.month;
+    const monthName = currentDate.toLocaleString('default', { month: 'long', timeZone: 'America/Chicago' });
+
+    monthYear.textContent = monthName + ' ' + year;
+
+    const firstDay = new Date(year, month, 1);
+    const lastDay = new Date(year, month + 1, 0);
+    const daysInMonth = lastDay.getDate();
+    const startingDayOfWeek = firstDay.getDay();
+
+    const eventsByDate = {};
+    (data.events || []).forEach(ev => {
+      const d = new Date(ev.event_date + 'T00:00:00');
+      const p = getChicagoDateParts(d);
+      const dateStr = p.month + 1 + '/' + p.day + '/' + p.year;
+      if (!eventsByDate[dateStr]) eventsByDate[dateStr] = [];
+      eventsByDate[dateStr].push(ev);
+    });
+
+    calendarGrid.innerHTML = '';
+
+    const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    weekdays.forEach(wd => {
+      const el = document.createElement('div');
+      el.className = 'calendar-weekday';
+      el.textContent = wd;
+      calendarGrid.appendChild(el);
+    });
+
+    for (let i = 0; i < startingDayOfWeek; i++) {
+      const el = document.createElement('div');
+      el.className = 'calendar-day empty';
+      calendarGrid.appendChild(el);
+    }
+
+    const todayChicago = toChicagoDate(new Date());
+    todayChicago.setHours(0, 0, 0, 0);
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const el = document.createElement('div');
+      el.className = 'calendar-day';
+
+      const dayDate = new Date(year, month, day);
+      const p = getChicagoDateParts(dayDate);
+      const isToday = p.year === todayChicago.getFullYear() &&
+                      p.month === todayChicago.getMonth() &&
+                      p.day === todayChicago.getDate();
+
+      const dateStr = (p.month + 1) + '/' + p.day + '/' + p.year;
+      const dayEvents = eventsByDate[dateStr] || [];
+
+      const dayNumEl = document.createElement('div');
+      dayNumEl.className = 'calendar-day-number';
+      dayNumEl.textContent = day;
+      if (isToday) dayNumEl.classList.add('today');
+      el.appendChild(dayNumEl);
+
+      const eventsEl = document.createElement('div');
+      eventsEl.className = 'calendar-events';
+      dayEvents.forEach(ev => {
+        const evEl = document.createElement('div');
+        evEl.className = 'calendar-event';
+        evEl.textContent = ev.name + ' • ' + ev.start_time;
+        evEl.title = ev.name + '\nDate: ' + ev.event_date + '\nStart: ' + ev.start_time + '\nEnd: ' + (ev.end_time || '—') + '\nLocation: ' + (ev.location || '—') + '\nDescription: ' + (ev.description || '');
+        evEl.onclick = () => showEventDetails(ev);
+        eventsEl.appendChild(evEl);
+      });
+      el.appendChild(eventsEl);
+      calendarGrid.appendChild(el);
+    }
+
+    const totalCells = startingDayOfWeek + daysInMonth;
+    const remainingCells = (7 - (totalCells % 7)) % 7;
+    for (let i = 0; i < remainingCells; i++) {
+      const el = document.createElement('div');
+      el.className = 'calendar-day empty';
+      calendarGrid.appendChild(el);
+    }
+  }
+
+  function showEventDetails(ev) {
+    const details = `
+Event: ${ev.name || 'Untitled Event'}
+Date: ${ev.event_date}
+Start Time: ${ev.start_time}
+End Time: ${ev.end_time || 'Not specified'}
+Location: ${ev.location || 'Albee Hall, UW-Oshkosh'}
+Description: ${ev.description || 'No description provided.'}
+`;
+    alert(details);
+  }
+
+  $('prevMonth').addEventListener('click', () => {
+    currentDate.setMonth(currentDate.getMonth() - 1);
+    render();
+  });
+
+  $('nextMonth').addEventListener('click', () => {
+    currentDate.setMonth(currentDate.getMonth() + 1);
+    render();
+  });
+
+  $('todayBtn').addEventListener('click', () => {
+    currentDate = new Date();
+    render();
+  });
+
+  $('monthSelect').addEventListener('change', (e) => {
+    currentDate.setMonth(parseInt(e.target.value));
+    render();
+  });
+
+  $('yearSelect').addEventListener('change', (e) => {
+    currentDate.setFullYear(parseInt(e.target.value));
+    render();
+  });
+
+  // Load events from the Python backend (SQLite database).
+  async function loadEvents() {
+    try {
+      const res = await fetch('/api/events');
+      if (res.ok) {
+        const result = await res.json();
+        data.events = result.events || [];
+      } else {
+        data.events = [];
+      }
+    } catch (err) {
+      data.events = [];
+    }
+    render();
+  }
+
+  loadEvents();
+</script>
+
+</body>
+</html>

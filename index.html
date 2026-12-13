@@ -1,0 +1,1127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Badminton Club UW-Oshkosh</title>
+<meta name="description" content="Badminton Club at UW-Oshkosh — open to all students, faculty, staff, and community members. Free to play.">
+<link rel="icon" href="club-logo.png" type="image/png">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --primary: #F2B705;      /* Badminton Gold */
+    --sky: #65C4ED;          /* Sky Blue */
+    --crimson: #B51E35;      /* Crimson Red */
+    --ice: #EAF7FC;          /* Ice Blue */
+    --white: #ffffff;
+    --dark: #292929;         /* Charcoal */
+    --gray: #5b6470;
+    --gold-dark: #946200;    /* darker gold for text readability */
+    --sky-dark: #1f6f99;     /* darker sky blue for text */
+    --light: #EAF7FC;        /* ice blue section background */
+    --shadow: 0 20px 50px rgba(0,0,0,0.08);
+    --radius: 20px;
+    --footer-bg: #EAF7FC;
+    /* legacy-compatible names used across the file */
+    --primary-dark: #65C4ED;
+    --accent: #F2B705;
+    --accent-dark: #946200;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+    color: #292929;
+    line-height: 1.7;
+    background: var(--white);
+    overflow-x: hidden;
+  }
+  img { max-width: 100%; display: block; }
+  a { text-decoration: none; color: inherit; }
+  ul { list-style: none; }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+    background: rgba(255,255,255,0.95);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid rgba(0,0,0,0.06);
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 16px 5%;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    font-weight: 800;
+    font-size: 1.6rem;
+    letter-spacing: -0.5px;
+  }
+  .logo .brand-gold { color: #946200; }
+  .logo .brand-charcoal { color: #292929; }
+  .logo-img {
+    width: 72px; height: 72px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 3px solid var(--accent);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+    background: var(--white);
+  }
+  nav ul { display: flex; gap: 34px; align-items: center; }
+  nav a {
+    font-size: 1rem;
+    font-weight: 600;
+    color: #292929;
+    padding: 10px 0;
+    position: relative;
+    transition: color 0.2s;
+  }
+  nav a::after {
+    content: ''; position: absolute; bottom: 0; left: 0; width: 0%;
+    height: 2px; background: var(--accent-dark); transition: width 0.25s;
+  }
+  nav a:hover { color: var(--accent-dark); }
+  nav a:hover::after { width: 100%; }
+  .btn-cta {
+    background: var(--primary);
+    color: #292929;
+    padding: 11px 26px;
+    border-radius: 34px;
+    font-weight: 700;
+    font-size: 1rem;
+    transition: transform 0.2s, background 0.2s;
+    display: inline-block;
+  }
+  .btn-cta:hover { background: var(--primary-dark); transform: translateY(-1px); color: #292929; }
+  .mobile-menu-btn { display: none; background: none; border: none; font-size: 1.6rem; color: var(--primary-dark); cursor: pointer; }
+
+  .hero {
+    position: relative;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  .hero-bg {
+    position: relative;
+    width: 100%;
+  }
+  .hero-photo {
+    width: 100%;
+    height: auto;
+    display: block;
+    object-fit: contain;
+  }
+  .hero-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: 36px 5% 16px;
+    text-align: center;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .hero-content {
+    position: relative;
+    max-width: 860px;
+    padding: 20px 28px 28px;
+    border-radius: 18px;
+    /* subtle localized gradient for readability, fading away at the bottom */
+    background: linear-gradient(to bottom, rgba(234,247,252,0.94) 0%, rgba(234,247,252,0.82) 55%, rgba(234,247,252,0) 100%);
+    line-height: 1.6;
+  }
+  .badge {
+    display: inline-block; background: rgba(101,196,237,0.35); color: #292929;
+    padding: 8px 20px; border-radius: 50px; font-size: 0.82rem; font-weight: 800;
+    margin-bottom: 14px; letter-spacing: 0.8px;
+    border: 1px solid rgba(31,111,153,0.3);
+  }
+  .hero h1 { font-size: clamp(2.4rem, 6vw, 3.8rem); font-weight: 800; margin-bottom: 14px; letter-spacing: -1.5px; line-height: 1.05; }
+  .hero p { font-size: clamp(1.05rem, 1.4vw, 1.2rem); color: #292929; max-width: 700px; margin: 0 auto 22px; line-height: 1.6; }
+  .hero-actions { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .btn-outline {
+    color: #292929; border: 2px solid #1f6f99;
+    padding: 12px 30px; border-radius: 50px; font-weight: 700;
+    transition: 0.25s; display: inline-block;
+    background: var(--white);
+  }
+  .btn-outline:hover { background: var(--sky); color: #292929; border-color: var(--sky); }
+
+  section { padding: 110px 5%; }
+  .section-header { text-align: center; margin-bottom: 72px; }
+  .section-header h2 { font-size: 2.6rem; margin-bottom: 18px; color: #292929; letter-spacing: -0.5px; }
+  .section-header::after {
+    content: ''; display: block; width: 70px; height: 6px;
+    background: linear-gradient(90deg, var(--primary), var(--accent-dark));
+    margin: 14px auto 0; border-radius: 4px;
+  }
+  .section-header p { color: var(--gray); max-width: 700px; margin: 0 auto; font-size: 1.15rem; }
+  .container { max-width: 1200px; margin: 0 auto; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 28px; margin-bottom: 56px; }
+  .stat-card { background: var(--white); padding: 32px 26px; border-radius: var(--radius); box-shadow: var(--shadow); border: 1px solid rgba(0,0,0,0.05); text-align: center; transition: transform 0.2s; }
+  .stat-card:hover { transform: translateY(-5px); }
+  .stat-card .num { font-size: 2.8rem; font-weight: 800; color: var(--primary-dark); margin-bottom: 10px; }
+  .stat-card .lbl { color: var(--gray); font-size: 0.95rem; font-weight: 600; }
+
+  .about-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: start; }
+  .about-text h3 { font-size: 2rem; margin-bottom: 24px; color: #292929; }
+  .about-text p { color: var(--gray); margin-bottom: 24px; font-size: 1.1rem; }
+  .about-text p strong { color: var(--accent-dark); }
+  .detail-box { background: var(--light); border-left: 5px solid var(--accent); padding: 26px 32px; border-radius: 0 var(--radius) var(--radius) 0; margin-top: 32px; font-size: 1rem; color: #292929; }
+  .detail-box strong { color: var(--accent-dark); }
+
+  /* Gallery alongside Our Story */
+  .gallery { position: relative; background: transparent; border: none; padding: 0; margin-top: 20px; }
+  .gallery h3 { font-size: 1.5rem; margin: 0 0 12px; color: #292929; }
+  .gallery p { color: #6B7280; font-size: 1rem; margin-bottom: 24px; line-height: 1.7; }
+  .gallery-frame {
+    position: relative;
+    background: transparent;
+    padding: 10px 14px 16px;
+  }
+  .gallery-frame::before {
+    content: '';
+    position: absolute;
+    top: -6px; right: -6px;
+    width: 58%; height: 52%;
+    background: #65C4ED;
+    opacity: 0.16;
+    border-radius: 60% 40% 55% 45% / 50% 60% 40% 50%;
+    z-index: 0;
+  }
+  .gallery-frame::after {
+    content: '';
+    position: absolute;
+    bottom: 2px; left: -6px;
+    width: 54%; height: 46%;
+    background: #F2B705;
+    opacity: 0.14;
+    border-radius: 55% 45% 60% 40% / 45% 60% 40% 55%;
+    z-index: 0;
+  }
+  .slideshow-container { position: relative; z-index: 1; width: 100%; height: 420px; max-height: 420px; border-radius: 32px 20px 32px 20px; overflow: hidden; background: transparent; box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
+  .slides { position: relative; width: 100%; height: 100%; }
+  .slide { position: absolute; inset: 0; opacity: 0; transition: opacity 0.6s ease; }
+  .slide.active { opacity: 1; }
+  .slide-img { width: 100%; height: 100%; object-fit: contain; display: block; background: transparent; }
+  .slide-caption { position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(transparent, rgba(41,41,41,0.55)); color: #fff; padding: 28px 40px 16px; font-size: 0.95rem; text-align: center; }
+  .slide-arrow { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; background: #F2B705; border: none; border-radius: 10px; cursor: pointer; display: grid; place-items: center; z-index: 10; box-shadow: 0 3px 10px rgba(0,0,0,0.18); transition: background 0.2s; }
+  .slide-arrow:hover { background: #65C4ED; }
+  .slide-arrow svg { width: 20px; height: 20px; }
+  .slide-arrow.prev { left: 8px; }
+  .slide-arrow.next { right: 8px; }
+  .nav-dots { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 10; }
+  .nav-dot { width: 10px; height: 10px; border-radius: 50%; background: rgba(255,255,255,0.5); border: 2px solid #946200; cursor: pointer; padding: 0; transition: background 0.3s; }
+  .nav-dot.active { background: #F2B705; border-color: #946200; }
+  .play-pause { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; background: rgba(41,41,41,0.4); border: none; border-radius: 50%; cursor: pointer; display: grid; place-items: center; z-index: 10; transition: background 0.2s; }
+  .play-pause:hover { background: rgba(41,41,41,0.6); }
+  .play-pause svg { width: 16px; height: 16px; }
+
+  /* Lightbox for click-to-enlarge */
+  .lightbox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 10000; align-items: center; justify-content: center; padding: 40px; cursor: zoom-out; }
+  .lightbox.open { display: flex; }
+  .lightbox-img { max-width: 90vw; max-height: 90vh; object-fit: contain; box-shadow: 0 0 40px rgba(0,0,0,0.5); }
+  .lightbox-close { position: absolute; top: 30px; right: 40px; width: 44px; height: 44px; background: #fff; border: none; border-radius: 50%; font-size: 1.5rem; cursor: pointer; z-index: 10001; display: grid; place-items: center; color: #292929; }
+
+  .leadership-intro { text-align: center; max-width: 720px; margin: 0 auto 72px; font-size: 1.1rem; color: var(--gray); }
+  .board-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 30px; }
+  .board-card {
+    background: var(--white); border: 1px solid rgba(0,0,0,0.06);
+    border-radius: var(--radius); padding: 36px 28px; box-shadow: var(--shadow);
+    text-align: center; transition: transform 0.25s, border-color 0.25s; display: flex; flex-direction: column; align-items: center;
+  }
+  .board-card:hover { transform: translateY(-5px); border-color: rgba(0,0,0,0.15); }
+  .board-card.president { border-top: 7px solid var(--accent); }
+  .board-photo-wrap {
+    width: 190px; height: 190px; margin: 0 auto 24px;
+    border-radius: 50%; object-fit: cover; background: var(--light);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+  }
+  .board-card h4 { font-size: 1.4rem; margin-bottom: 7px; color: #292929; }
+  .board-card .role { font-size: 0.95rem; color: var(--accent-dark); font-weight: 800; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 16px; display: block; }
+  .board-card .contact { font-size: 0.95rem; color: var(--gray); margin-bottom: 5px; }
+  .board-card .contact a { color: var(--accent-dark); text-decoration: underline; }
+  .board-card .bio { font-size: 0.9rem; color: var(--gray); margin-top: 18px; line-height: 1.7; }
+
+  .events { background: var(--light); }
+  .events-intro { text-align: center; max-width: 760px; margin: 0 auto 48px; font-size: 1.1rem; color: var(--gray); line-height: 1.8; }
+  .events-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 26px; margin-bottom: 48px; }
+  .event-card {
+    background: var(--white); border: 1px solid rgba(0,0,0,0.06);
+    border-radius: var(--radius); padding: 30px 26px; box-shadow: var(--shadow);
+    text-align: center; transition: transform 0.2s;
+  }
+  .event-card:hover { transform: translateY(-5px); }
+  .event-date { display: inline-block; background: var(--primary-dark); color: #292929;
+    padding: 8px 16px; border-radius: 30px; font-weight: 700; font-size: 0.85rem; margin-bottom: 14px; }
+  .event-card h3 { font-size: 1.35rem; margin-bottom: 10px; color: #292929; }
+  .event-card p { color: var(--gray); font-size: 0.98rem; margin-bottom: 12px; line-height: 1.6; }
+  .event-location { font-size: 0.85rem; color: var(--accent-dark); font-weight: 600; margin-bottom: 10px; }
+
+  .membership { background: var(--light); }
+  .forms-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 34px; align-items: start; }
+  .form-card {
+    background: var(--white); border: 1px solid rgba(0,0,0,0.06);
+    border-radius: var(--radius); padding: 44px 32px; box-shadow: var(--shadow);
+  }
+  .form-card h3 { font-size: 1.5rem; margin-bottom: 26px; color: #292929; display: flex; align-items: center; gap: 14px; }
+  .form-card .icon { background: var(--light); color: var(--primary-dark); width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; font-size: 1.4rem; }
+  .form-card .icon svg { width: 24px; height: 24px; }
+  .why-join-icons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .why-join-item {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--light); border-radius: 12px; padding: 14px 16px;
+    color: var(--sky-dark); font-weight: 600; font-size: 0.9rem; line-height: 1.35;
+  }
+  .why-join-item svg { width: 22px; height: 22px; flex-shrink: 0; color: var(--accent-dark); }
+  .club-details {
+    background: var(--ice); border-radius: 0 var(--radius) var(--radius) var(--radius);
+    border-left: 6px solid var(--primary); padding: 32px 28px;
+    box-shadow: var(--shadow);
+  }
+  .club-details h3 { font-size: 1.5rem; margin-bottom: 22px; color: #292929; display: flex; align-items: center; gap: 14px; }
+  .club-details .icon { background: var(--white); color: var(--accent-dark); width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; }
+  .club-details .icon svg { width: 24px; height: 24px; }
+  .club-detail-item { margin-bottom: 18px; }
+  .club-detail-item strong { display: block; font-size: 0.95rem; color: var(--accent-dark); margin-bottom: 4px; }
+  .club-detail-item p { color: #292929; font-size: 1rem; line-height: 1.7; margin: 0; }
+  .club-detail-item a { color: #292929; text-decoration: underline; }
+  .club-detail-item .socials { margin-top: 8px; }
+  .form-group { margin-bottom: 22px; }
+  .form-group label { display: block; font-size: 0.9rem; font-weight: 700; margin-bottom: 10px; color: #292929; }
+  .form-group input, .form-group select, .form-group textarea {
+    width: 100%; padding: 13px 20px; border: 1px solid #d1d5db; border-radius: 14px;
+    font-family: inherit; font-size: 1rem; outline: none; transition: border 0.2s;
+  }
+  .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--primary); }
+  .form-group textarea { min-height: 100px; resize: vertical; }
+  .submit-btn {
+    width: 100%; background: var(--primary); color: #292929; border: none;
+    padding: 15px; border-radius: 14px; font-weight: 700; font-size: 1rem;
+    cursor: pointer; transition: background 0.2s;
+  }
+  .submit-btn:hover { background: var(--primary-dark); }
+  .form-msg { margin-top: 18px; font-size: 0.98rem; font-weight: 700; min-height: 26px; }
+
+  footer { background: #EAF7FC; color: #292929; padding: 70px 5% 40px; }
+  .footer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 40px; margin-bottom: 40px; align-items: start; }
+  .footer-col h4 { color: #946200; margin-bottom: 20px; font-size: 1.25rem; font-weight: 700; }
+  .footer-col p, .footer-col li { color: #292929; font-size: 1rem; margin-bottom: 12px; line-height: 1.8; }
+  .footer-col li a { color: #292929; transition: color 0.2s; }
+  .footer-col li a:hover { color: #946200; }
+  .footer-logo { font-weight: 800; font-size: 1.5rem; color: #292929; margin-bottom: 16px; display: inline-block; letter-spacing: -0.5px; }
+  .socials { display: flex; gap: 14px; margin-top: 18px; align-items: center; }
+  .socials a { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; color: #fff; transition: 0.25s; }
+  .socials a svg { width: 20px; height: 20px; display: block; }
+  .socials a.instagram { background: conic-gradient(from 90deg at 50% 50%, #f09433 0deg, #e6683c 55deg, #dc2743 120deg, #cc2366 160deg, #bc1888 220deg, #f09433 320deg); border: none; }
+  .socials a.instagram:hover { transform: scale(1.05); }
+  .social-username { font-weight: 700; color: #292929; margin-left: 2px; font-size: 1rem; }
+  .social-username:hover { color: #946200; }
+  .copyright { border-top: 1px solid #65C4ED; padding-top: 24px; text-align: center; font-size: 0.95rem; color: #292929; }
+
+
+  @media (max-width: 860px) {
+    .about-grid { grid-template-columns: 1fr; }
+  }
+
+  /* Badminton-inspired section dividers (shuttlecock flight path) */
+  .curve-divider {
+    position: relative;
+    width: 100%;
+    height: 80px;
+    overflow: hidden;
+    margin: 0;
+    line-height: 0;
+    background: var(--white);
+  }
+  .curve-divider svg.curve-path {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .curve-divider .shuttle {
+    position: absolute;
+    right: 8%;
+    top: 8px;
+    width: 30px;
+    height: 34px;
+    color: #F2B705;
+  }
+  .curve-divider.curve-footer {
+    background: #EAF7FC;
+  }
+
+  @media (max-width: 768px) {
+    .mobile-menu-btn { display: block; }
+    nav { position: absolute; top: 100%; left: 0; right: 0; background: var(--white);
+          flex-direction: column; padding: 28px 5%; gap: 20px; display: none; border-bottom: 1px solid rgba(0,0,0,0.06); }
+    nav.open { display: flex; }
+    nav ul { flex-direction: column; gap: 18px; width: 100%; align-items: flex-start; }
+    section { padding: 70px 5%; }
+    .hero { padding: 0; }
+    .hero-overlay { position: static; padding: 24px 5% 16px; }
+    .hero-content { padding: 16px 18px; border-radius: 14px; max-width: 100%; background: #EAF7FC; line-height: 1.55; }
+    .hero h1 { font-size: 2rem; }
+    .hero p { font-size: 0.95rem; }
+    .hero-actions { gap: 8px; }
+    .hero-actions .btn-cta, .hero-actions .btn-outline { padding: 9px 18px; font-size: 0.9rem; }
+    .slideshow-container { height: 300px; max-height: 300px; }
+    .section-header h2 { font-size: 2.2rem; }
+    .admin-tab { padding: 14px 22px; font-size: 0.88rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="topbar">
+    <div class="logo"><img id="disp-clubLogo" src="club-logo.png" alt="Club Logo" class="logo-img"><span id="disp-clubName"><span class="brand-gold">Badminton Club</span> <span class="brand-charcoal">UW-Oshkosh</span></span></div>
+    <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menu">☰</button>
+    <nav id="mainNav">
+      <ul>
+        <li><a href="#home" data-nav="navLink1">Home</a></li>
+        <li><a href="#about" data-nav="navLink2">About</a></li>
+        <li><a href="#leadership" data-nav="navLink3">Leadership</a></li>
+        <li><a href="events.html" data-nav="navLink4">Events</a></li>
+        <li><a href="#membership" data-nav="navLink5">Join</a></li>
+        <li><a href="#contact" data-nav="navLink6">Contact</a></li>
+      </ul>
+    </nav>
+    <a href="#membership" class="btn-cta" id="disp-joinBtn">Join Club</a>
+  </div>
+</header>
+
+<section id="home" class="hero">
+  <div class="hero-bg">
+    <img src="group-photo.JPG" alt="Badminton Club UW-Oshkosh group photo at Albee Hall" class="hero-photo">
+    <div class="hero-overlay">
+      <div class="hero-content">
+        <div class="badge">UW-Oshkosh &nbsp;•&nbsp; Open to All</div>
+        <h1 id="disp-tagline"><span style="color: #F2B705;">Smash.</span> <span style="color: #292929;">Serve.</span> <span style="color: #B51E35;">Succeed.</span></h1>
+        <p id="disp-heroDesc">Welcome to the Badminton Club at UW-Oshkosh — open to all UWO students, faculty, staff, and community members. No experience required — everyone is welcome.</p>
+        <div class="hero-actions">
+          <a href="#membership" class="btn-cta">Join the Club</a>
+          <a href="events.html" class="btn-cta">View Badminton Schedule</a>
+          <a href="#about" class="btn-outline">Learn More</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Shuttlecock flight-path divider between Hero and About -->
+<div class="curve-divider">
+  <svg class="curve-path" viewBox="0 0 1440 80" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0,58 C240,18 420,74 640,46 C860,18 1080,66 1330,42" fill="none" stroke="#65C4ED" stroke-width="3" opacity="0.55"/>
+    <path d="M0,68 C300,30 560,80 900,52 C1120,34 1280,40 1410,30" fill="none" stroke="#F2B705" stroke-width="3"/>
+  </svg>
+  <svg class="shuttle" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 1.5C9.6 4.6 6.8 8.2 5.2 11.8c2.9-.5 5-1.5 6.8-2.9 1.8 1.4 3.9 2.4 6.8 2.9C17.2 8.2 14.4 4.6 12 1.5z"/>
+    <path d="M12 8.9c-.9 2.3-2.2 4.1-4 5.4 2.4.9 5.6.9 8 0-1.8-1.3-3.1-3.1-4-5.4z"/>
+  </svg>
+</div>
+
+<section id="about" class="container">
+  <div class="stats">
+    <div class="stat-card"><div class="num" id="disp-statMembers">48</div><div class="lbl">Active Members</div></div>
+    <div class="stat-card"><div class="num" id="disp-statCourts">6</div><div class="lbl">Indoor Courts</div></div>
+    <div class="stat-card"><div class="num" id="disp-statYears">8</div><div class="lbl">Years Active</div></div>
+    <div class="stat-card"><div class="num" id="disp-statEvents">12</div><div class="lbl">Events / Year</div></div>
+  </div>
+  <div class="section-header" style="margin-bottom:56px;">
+    <h2>About the Club</h2>
+    <p id="disp-aboutDesc">The Badminton Club at UW-Oshkosh welcomes everyone — students, professors, faculty, staff, and community members. Whether you're picking up a racket for the first time or have played competitively, there's a place for you here.</p>
+  </div>
+  <div class="about-grid">
+    <div class="about-text">
+      <h3 id="disp-aboutTitle">Our Story</h3>
+      <p id="disp-aboutText">Founded in 2018, the Badminton Club at UW-Oshkosh is a student-run organization dedicated to promoting badminton across campus and the Oshkosh community. We offer a welcoming, inclusive space where players of every skill level can learn, improve, and enjoy the game together.</p>
+      <div class="detail-box">
+        <strong>When we play:</strong> We run an Instagram poll 2–3 days before each session so members can vote on the best day. Most weeks we play on Fridays during the fall semester, typically from 5:00 PM or 5:50 PM to 7:00 PM or 7:30 PM.<br>
+        <strong>Where:</strong> Albee Hall, UW-Oshkosh Campus<br>
+        <strong>Cost:</strong> Completely free — no court fees, no membership dues.
+      </div>
+    </div>
+    <div class="gallery">
+      <h3 id="disp-galleryTitle">Gallery</h3>
+      <p id="disp-galleryDesc">A glimpse into the Badminton Club UW-Oshkosh community — from weekly practice sessions to social events and tournaments.</p>
+      <div class="gallery-frame">
+        <div class="slideshow-container">
+          <button class="slide-arrow prev" id="slidePrev" aria-label="Previous">
+            <svg viewBox="0 0 24 24" fill="#292929"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          </button>
+          <button class="slide-arrow next" id="slideNext" aria-label="Next">
+            <svg viewBox="0 0 24 24" fill="#292929"><path d="M8.59 16.59L10 18l6-6-6-6-1.41 1.41L13.17 12z"/></svg>
+          </button>
+          <button class="play-pause" id="slidePlayPause" aria-label="Play/Pause">
+            <svg id="slidePlayIcon" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>
+            <svg id="slidePauseIcon" viewBox="0 0 24 24" fill="#fff" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          </button>
+          <div class="slides" id="gallerySlides">
+            <div class="slide active"><img src="Morepicture.jpeg" alt="Club practice" class="slide-img"><div class="slide-caption" id="disp-slide0Caption">Club Practice at Albee Hall</div></div>
+            <div class="slide"><img src="Morepicture (2).jpeg" alt="Club event" class="slide-img"><div class="slide-caption" id="disp-slide1Caption">Club Event</div></div>
+            <div class="slide"><img src="Morepicture (3).jpeg" alt="Club tournament" class="slide-img"><div class="slide-caption" id="disp-slide2Caption">Club Tournament</div></div>
+            <div class="slide"><img src="Morepicture4.jpeg" alt="Club social" class="slide-img"><div class="slide-caption" id="disp-slide3Caption">Club Social Event</div></div>
+            <div class="slide"><img src="Morepicture5.jpg" alt="Club members" class="slide-img"><div class="slide-caption" id="disp-slide4Caption">Club Members in Action</div></div>
+          </div>
+          <div class="nav-dots" id="navDots"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Lightbox for click-to-enlarge -->
+<div class="lightbox" id="lightbox">
+  <button class="lightbox-close" id="lightboxClose" aria-label="Close">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="#292929"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+  </button>
+  <img src="" alt="Enlarged photo" class="lightbox-img" id="lightboxImg">
+</div>
+
+<section id="leadership" class="container">
+  <div class="section-header">
+    <h2>Executive Board</h2>
+    <p id="disp-leadershipDesc">Meet the student leaders who organize our sessions, events, and community.</p>
+  </div>
+  <div class="leadership-intro" id="disp-leadershipIntro">Our executive board runs the club behind the scenes — from scheduling weekly play to organizing tournaments and promoting events on Instagram.</div>
+  <div class="board-grid" id="boardGrid">
+    <!-- board cards injected by JS -->
+  </div>
+</section>
+
+<section id="membership" class="container membership">
+  <div class="section-header">
+    <h2 id="disp-membershipTitle">Join the Club</h2>
+    <p id="disp-membershipDesc">Membership is free and open to everyone — no booking required, no court fees, no student ID needed. Just sign up and come play.</p>
+  </div>
+  <div class="forms-grid">
+    <div class="form-card">
+      <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span> Membership Sign-Up</h3>
+      <form id="membershipForm" novalidate>
+        <div class="form-group">
+          <label>Full Name</label>
+          <input type="text" id="mName" name="mName" required placeholder="e.g. Taolixia Lor">
+        </div>
+        <div class="form-group">
+          <label>Email Address</label>
+          <input type="email" id="mEmail" name="mEmail" required placeholder="you@uwosh.edu">
+        </div>
+        <div class="form-group">
+          <label>Your Role</label>
+          <select id="mRole" name="mRole">
+            <option>UWO Student</option>
+            <option>Professor / Faculty</option>
+            <option>Staff</option>
+            <option>Community Member</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Skill Level</label>
+          <select id="mLevel" name="mLevel">
+            <option>Beginner</option>
+            <option>Intermediate</option>
+            <option>Advanced</option>
+            <option>Competitive</option>
+          </select>
+        </div>
+        <button type="submit" class="submit-btn">Join for Free</button>
+      </form>
+      <div class="form-msg" id="membershipMsg"></div>
+    </div>
+    <div class="form-card">
+      <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span> Why Join?</h3>
+      <p style="color: var(--gray); font-size: 1rem; line-height: 1.7; margin-bottom: 18px;">Badminton is a great way to stay active, relieve stress, and take a break from classes and everyday responsibilities. Our club provides a welcoming environment where you can enjoy the sport while building friendships and improving your physical and mental well-being.</p>
+      <p style="color: var(--gray); font-size: 1rem; line-height: 1.7; margin-bottom: 18px;">Whether you are interested in competitive play, developing your skills, or simply having fun with friends, our club welcomes players of all experience levels. Members have opportunities to learn from one another, participate in club activities, and connect with the UW-Oshkosh community.</p>
+      <p style="color: var(--gray); font-size: 1rem; line-height: 1.7; margin-bottom: 24px;">Membership is free, and no previous experience or personal equipment is required. The club provides rackets and shuttlecocks, so all you need to bring is yourself and a willingness to play.</p>
+      <div class="why-join-icons">
+        <div class="why-join-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>Free Membership</span>
+        </div>
+        <div class="why-join-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/></svg>
+          <span>All Skill Levels Welcome</span>
+        </div>
+        <div class="why-join-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 9c0-3 2-5 5-5 0 3-2 5-5 5z"/><path d="M12 15c0 3-2 5-5 5 0-3 2-5 5-5z"/></svg>
+          <span>Equipment Provided</span>
+        </div>
+        <div class="why-join-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Community and Friendship</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="contact" class="container">
+  <div class="section-header">
+    <h2 id="disp-contactTitle">Contact Us</h2>
+    <p id="disp-contactDesc">Questions about joining, schedules, or events? Reach out to us and we will respond shortly.</p>
+  </div>
+  <div class="forms-grid">
+    <div class="form-card">
+      <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><path d="M22 6l-10 7L2 6"/></svg></span> Send a Message</h3>
+      <form id="contactForm" novalidate>
+        <div class="form-group">
+          <label>Name</label>
+          <input type="text" id="cName" name="cName" required placeholder="Your name">
+        </div>
+        <div class="form-group">
+          <label>Email</label>
+          <input type="email" id="cEmail" name="cEmail" required placeholder="you@uwosh.edu">
+        </div>
+        <div class="form-group">
+          <label>Subject</label>
+          <select id="cSubject" name="cSubject">
+            <option>General Inquiry</option>
+            <option>Membership Question</option>
+            <option>Event / Tournament</option>
+            <option>Other</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Message</label>
+          <textarea id="cMessage" name="cMessage" required placeholder="How can we help you?"></textarea>
+        </div>
+        <button type="submit" class="submit-btn">Send Message</button>
+      </form>
+      <div class="form-msg" id="contactMsg"></div>
+    </div>
+    <div class="club-details">
+      <h3><span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></span> Club Details</h3>
+      <div class="club-detail-item">
+        <strong>Location</strong>
+        <p>Albee Hall<br>UW-Oshkosh Campus<br>Oshkosh, Wisconsin</p>
+      </div>
+      <div class="club-detail-item">
+        <strong>Email</strong>
+        <p><a href="mailto:uwobc@outlook.com" id="disp-contactEmail">uwobc@outlook.com</a></p>
+      </div>
+      <div class="club-detail-item">
+        <strong>Follow Us</strong>
+        <div class="socials" id="contactSocials"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Shuttlecock flight-path divider before Footer -->
+<div class="curve-divider curve-footer">
+  <svg class="curve-path" viewBox="0 0 1440 80" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0,30 C280,64 520,18 800,40 C1050,60 1240,26 1440,40" fill="none" stroke="#65C4ED" stroke-width="3" opacity="0.55"/>
+    <path d="M0,42 C320,12 620,66 940,46 C1180,28 1320,34 1440,22" fill="none" stroke="#F2B705" stroke-width="3"/>
+  </svg>
+  <svg class="shuttle" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 1.5C9.6 4.6 6.8 8.2 5.2 11.8c2.9-.5 5-1.5 6.8-2.9 1.8 1.4 3.9 2.4 6.8 2.9C17.2 8.2 14.4 4.6 12 1.5z"/>
+    <path d="M12 8.9c-.9 2.3-2.2 4.1-4 5.4 2.4.9 5.6.9 8 0-1.8-1.3-3.1-3.1-4-5.4z"/>
+  </svg>
+</div>
+
+<footer>
+  <div class="container footer-grid">
+    <div class="footer-col">
+      <img src="club-logo.png" alt="Badminton Club UW-Oshkosh logo" class="logo-img" style="width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 3px solid var(--accent); background: var(--white); margin-bottom: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.12);">
+      <span class="footer-logo" id="disp-footerClubName">Badminton Club UW-Oshkosh</span>
+      <p id="disp-footerDesc">Bringing students, faculty, staff, and community members together through badminton.</p>
+      <div class="socials" id="footerSocials"></div>
+    </div>
+    <div class="footer-col">
+      <h4>Location</h4>
+      <li id="disp-footerAddress">Albee Hall</li>
+      <li id="disp-footerCampus">UW-Oshkosh Campus</li>
+      <li id="disp-footerCity">Oshkosh, Wisconsin</li>
+      <li style="margin-top: 8px;"><strong style="color: #292929;">Email:</strong> <a href="mailto:uwobc@outlook.com" id="disp-contactEmail" style="color: #292929; text-decoration: underline;">uwobc@outlook.com</a></li>
+    </div>
+    <div class="footer-col">
+      <h4>Quick Links</h4>
+      <li><a href="#home" id="disp-footerLink1">Home</a></li>
+      <li><a href="#about" id="disp-footerLink2">About</a></li>
+      <li><a href="#leadership" id="disp-footerLink3">Leadership</a></li>
+      <li><a href="events.html" id="disp-footerLink4">Events</a></li>
+      <li><a href="#membership" id="disp-footerLink5">Join the Club</a></li>
+      <li><a href="#contact" id="disp-footerLink6">Contact</a></li>
+    </div>
+  </div>
+  <div class="container copyright">
+    &copy; <span id="disp-year">2026</span> Badminton Club UW-Oshkosh. All rights reserved.
+  </div>
+</footer>
+
+
+
+<script>
+/* ==================== DATA ==================== */
+const STORAGE_KEY = 'badmintonClub_uwo_owner_v8';
+
+const DEFAULTS = {
+  clubName: 'Badminton Club UW-Oshkosh',
+  tagline: 'Smash. Serve. Succeed.',
+  heroDesc: 'Welcome to the Badminton Club at UW-Oshkosh — open to all UWO students, faculty, staff, and community members. No experience required — everyone is welcome.',
+  statMembers: '48',
+  statCourts: '6',
+  statYears: '8',
+  statEvents: '12',
+  aboutTitle: 'Our Story',
+  aboutDesc: 'The Badminton Club at UW-Oshkosh welcomes everyone — students, professors, faculty, staff, and community members. Whether you\'re picking up a racket for the first time or have played competitively, there\'s a place for you here.',
+  aboutText: 'Founded in 2018, the Badminton Club at UW-Oshkosh is a student-run organization dedicated to promoting badminton across campus and the Oshkosh community. We offer a welcoming, inclusive space where players of every skill level can learn, improve, and enjoy the game together.',
+  aboutCaption: 'Badminton Club UW-Oshkosh members at Albee Hall',
+  aboutImg: 'group-photo.JPG',
+  clubLogo: 'club-logo.png',
+  presName: 'Taolixia Lor',
+  presEmail: 'lorta18@uwosh.edu',
+  presRole: 'President',
+  presPhone: '',
+  presBio: 'Serves as the chief executive of the Badminton Club at UW-Oshkosh, providing strategic leadership, overseeing all club operations, and representing the organization to the university and broader community.',
+  presPhoto: '',
+  leadershipDesc: 'Meet the student leaders who organize our sessions, events, and community.',
+  leadershipIntro: 'Our executive board runs the club behind the scenes — from scheduling weekly play to organizing tournaments and promoting events on Instagram.',
+  membershipTitle: 'Join the Club',
+  membershipDesc: 'Membership is free and open to everyone — no booking required, no court fees, no student ID needed. Just sign up and come play.',
+  contactTitle: 'Contact Us',
+  contactDesc: 'Questions about joining, schedules, or events? Reach out to us and we will respond shortly.',
+  contactAddress: 'Albee Hall, UW-Oshkosh Campus, Oshkosh, WI',
+  contactPhone: '',
+  contactEmail: 'uwobc@outlook.com',
+  contactCity: 'Oshkosh, WI',
+  footerDesc: 'Bringing students, faculty, staff, and community members together through badminton.',
+  instagram: 'https://www.instagram.com/uwob_c/',
+  joinBtnText: 'Join the Club',
+  navLink1Text: 'Home',
+  navLink1Url: '#home',
+  navLink2Text: 'About',
+  navLink2Url: '#about',
+  navLink3Text: 'Leadership',
+  navLink3Url: '#leadership',
+  navLink4Text: 'Events',
+  navLink4Url: 'events.html',
+  navLink5Text: 'Join',
+  navLink5Url: '#membership',
+  navLink6Text: 'Contact',
+  navLink6Url: '#contact',
+  facebook: '',
+  youtube: '',
+  twitter: '',
+  boardMembers: [
+    { name: 'Khang Nguyen', role: 'Vice President', phone: '', email: 'nguyenkh60@uwosh.edu', bio: 'Supports the president in executive duties, managing club operations, and assisting with member development and internal coordination.', photo: 'khang.jpeg' },
+    { name: 'Dana Valdez Berber', role: 'Marketing', phone: '', email: 'valdezbeda99@uwosh.edu', bio: 'Leads all club promotion and outreach efforts, manages social media presence including Instagram polls, and drives event publicity and brand awareness across campus.', photo: 'dana.jpeg' },
+    { name: 'Evan Kurzeja', role: 'Secretary', phone: '', email: 'kurzejaev13@uwosh.edu', bio: 'Handles all club communications, maintains meeting records and documentation, coordinates scheduling, and ensures accurate information flow between leadership and members.', photo: 'evan.jpeg' },
+    { name: 'Yijun Fan', role: 'Event Coordinator', phone: '', email: 'fanyi97@uwosh.edu', bio: 'Plans and coordinates tournaments, social events, and club activities, oversees event logistics, and ensures smooth execution of all club gatherings throughout the semester.', photo: 'fan.jpeg' }
+  ],
+  submissions: [],
+  primaryColor: '#F2B705',
+  accentColor: '#F2B705',
+  events: []
+};
+
+function sanitizeColors(parsed) {
+  // Force the brand palette regardless of any saved legacy theme
+  parsed.primaryColor = '#F2B705';
+  parsed.accentColor = '#F2B705';
+  return parsed;
+}
+
+let data = loadData();
+
+function loadData() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = sanitizeColors(JSON.parse(raw));
+      return { ...DEFAULTS, ...parsed, boardMembers: parsed.boardMembers || DEFAULTS.boardMembers, events: parsed.events || [] };
+    }
+  } catch (e) { console.warn(e); }
+  return JSON.parse(JSON.stringify(DEFAULTS));
+}
+
+function $(id) { return document.getElementById(id); }
+function setText(id, val) { const el = $(id); if (el) el.textContent = val; }
+
+function render() {
+  // Apply the fixed brand palette (ignores any legacy saved theme colors)
+  document.documentElement.style.setProperty('--primary', '#F2B705');
+  document.documentElement.style.setProperty('--accent', '#F2B705');
+  document.documentElement.style.setProperty('--primary-dark', '#65C4ED');
+  document.documentElement.style.setProperty('--accent-dark', '#946200');
+  document.documentElement.style.setProperty('--light', '#EAF7FC');
+  document.documentElement.style.setProperty('--dark', '#292929');
+  document.documentElement.style.setProperty('--footer-bg', '#EAF7FC');
+
+  const clubNameEl = $('disp-clubName');
+  if (clubNameEl) clubNameEl.innerHTML = '<span class="brand-gold">Badminton Club</span> <span class="brand-charcoal">UW-Oshkosh</span>';
+  document.title = data.clubName;
+  const taglineEl = $('disp-tagline');
+  if (taglineEl) taglineEl.innerHTML = '<span style="color: #F2B705;">Smash.</span> <span style="color: #292929;">Serve.</span> <span style="color: #B51E35;">Succeed.</span>';  setText('disp-heroDesc', data.heroDesc);
+  setText('disp-statMembers', data.statMembers);
+  setText('disp-statCourts', data.statCourts);
+  setText('disp-statYears', data.statYears);
+  setText('disp-statEvents', data.statEvents);
+  setText('disp-aboutTitle', data.aboutTitle);
+  setText('disp-aboutDesc', data.aboutDesc);
+  setText('disp-aboutText', data.aboutText);
+  setText('disp-aboutCaption', data.aboutCaption);
+  const aboutImg = $('disp-aboutImg'); if (aboutImg) aboutImg.src = data.aboutImg;
+  const heroLogo = $('heroLogoImg'); if (heroLogo) heroLogo.src = data.clubLogo;
+  const clubLogo = $('disp-clubLogo'); if (clubLogo) clubLogo.src = data.clubLogo;
+  setText('disp-presName', data.presName);
+  setText('disp-footerPresident', data.presName);
+  setText('disp-footerVice', data.boardMembers[0] ? data.boardMembers[0].name : 'Khang Nguyen');
+  setText('disp-leadershipDesc', data.leadershipDesc);
+  setText('disp-leadershipIntro', data.leadershipIntro);
+  setText('disp-membershipTitle', data.membershipTitle);
+  setText('disp-membershipDesc', data.membershipDesc);
+  setText('disp-contactTitle', data.contactTitle);
+  setText('disp-contactDesc', data.contactDesc);
+  setText('disp-contactAddress', data.contactAddress);
+  setText('disp-contactPhone', data.contactPhone);
+  setText('disp-contactEmail', data.contactEmail);
+  setText('disp-footerClubName', data.clubName);
+  setText('disp-footerDesc', data.footerDesc);
+  setText('disp-footerAddress', data.contactAddress);
+  setText('disp-footerCity', data.contactCity);
+  setText('disp-joinBtn', data.joinBtnText);
+  setText('disp-year', new Date().getFullYear());
+
+  const navLinks = document.querySelectorAll('a[data-nav]');
+  navLinks.forEach(a => {
+    const key = a.dataset.nav;
+    if (data[key]) {
+      a.textContent = data[key + 'Text'] || a.textContent;
+      a.href = data[key + 'Url'] || a.href;
+    }
+  });
+
+  const f1 = $('disp-footerLink1');
+  const f2 = $('disp-footerLink2');
+  const f3 = $('disp-footerLink3');
+  const f4 = $('disp-footerLink4');
+  const f5 = $('disp-footerLink5');
+  const f6 = $('disp-footerLink6');
+  if (f1) { f1.textContent = data.navLink1Text || 'Home'; f1.href = data.navLink1Url || '#home'; }
+  if (f2) { f2.textContent = data.navLink2Text || 'About'; f2.href = data.navLink2Url || '#about'; }
+  if (f3) { f3.textContent = data.navLink3Text || 'Leadership'; f3.href = data.navLink3Url || '#leadership'; }
+  if (f4) { f4.textContent = data.navLink4Text || 'Events'; f4.href = data.navLink4Url || 'events.html'; }
+  if (f5) { f5.textContent = data.navLink5Text || 'Join the Club'; f5.href = data.navLink5Url || '#membership'; }
+  if (f6) { f6.textContent = data.navLink6Text || 'Contact'; f6.href = data.navLink6Url || '#contact'; }
+
+  const dispAddress = $('disp-footerAddress');
+  const dispCampus = $('disp-footerCampus');
+  const dispCity = $('disp-footerCity');
+  if (dispAddress) dispAddress.textContent = data.contactAddress ? data.contactAddress.split(',')[0] : 'Albee Hall';
+  if (dispCampus) dispCampus.textContent = 'UW-Oshkosh Campus';
+  if (dispCity) dispCity.textContent = data.contactCity ? data.contactCity : 'Oshkosh, Wisconsin';
+
+  const boardGrid = $('boardGrid');
+  if (boardGrid) {
+    boardGrid.innerHTML = '';
+    const presidentCard = `
+      <div class="board-card president">
+        <div style="position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);">
+          <img src="${data.presPhoto || 'Taolixia.png'}" class="board-photo-wrap" alt="${data.presName}" onerror="this.src='https://ui-avatars.com/api/?name='+encodeURIComponent('${data.presName}')+'&background=F2B705&color=292929&size=256';this.style.objectFit='cover';">
+        </div>
+        <div style="font-size:0.95rem;color:var(--accent-dark);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px">Club President</div>
+        <h4 style="font-size:1.4rem;margin-bottom:7px">${data.presName}</h4>
+        <div style="font-size:0.95rem;color:var(--gray);margin-bottom:4px">${data.presEmail}</div>
+        <p style="margin-top:18px;font-size:0.9rem;color:var(--gray);max-width:280px;line-height:1.7">${data.presBio}</p>
+      </div>`;
+    boardGrid.insertAdjacentHTML('beforeend', presidentCard);
+    data.boardMembers.forEach(m => {
+      const card = `
+        <div class="board-card">
+          <div style="position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);">
+            <img src="${m.photo || 'taolixia.png'}" class="board-photo-wrap" alt="${m.name}" onerror="this.src='https://ui-avatars.com/api/?name='+encodeURIComponent('${m.name}')+'&background=65C4ED&color=292929&size=256';this.style.objectFit='cover';">
+          </div>
+          <div style="font-size:0.95rem;color:var(--accent-dark);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px">${m.role}</div>
+          <h4 style="font-size:1.35rem;margin-bottom:7px">${m.name}</h4>
+          <div style="font-size:0.95rem;color:var(--gray);margin-bottom:4px">${m.email}</div>
+          <p style="margin-top:18px;font-size:0.9rem;color:var(--gray);max-width:280px;line-height:1.7">${m.bio || ''}</p>
+        </div>`;
+      boardGrid.insertAdjacentHTML('beforeend', card);
+    });
+  }
+
+  renderSocials('footerSocials');
+  renderSocials('contactSocials');
+}
+
+const INSTAGRAM_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <linearGradient id="instaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#833AB4"/>
+      <stop offset="25%" stop-color="#C13584"/>
+      <stop offset="50%" stop-color="#FD1D1D"/>
+      <stop offset="75%" stop-color="#FCB045"/>
+      <stop offset="100%" stop-color="#FDCF38"/>
+    </linearGradient>
+  </defs>
+  <rect width="24" height="24" rx="6" fill="url(#instaGrad)"/>
+  <circle cx="12" cy="12" r="4" fill="none" stroke="white" stroke-width="2.5"/>
+  <circle cx="17.5" cy="6.5" r="1.5" fill="white"/>
+  <circle cx="12" cy="12" r="0.8" fill="white"/>
+</svg>`;
+
+function renderSocials(id) {
+  const el = $(id);
+  if (!el) return;
+  el.innerHTML = '';
+  const links = [];
+  if (data.instagram) links.push({ url: data.instagram, html: INSTAGRAM_SVG, className: 'instagram', label: 'Instagram' });
+  if (data.facebook) links.push({ url: data.facebook, icon: '📘', className: '' });
+  if (data.youtube) links.push({ url: data.youtube, icon: '▶️', className: '' });
+  if (data.twitter) links.push({ url: data.twitter, icon: '𝕏', className: '' });
+  links.forEach(l => {
+    const a = document.createElement('a');
+    a.href = l.url; a.target = '_blank'; a.rel = 'noopener';
+    if (l.label) a.setAttribute('aria-label', l.label);
+    if (l.html) a.innerHTML = l.html;
+    else a.innerHTML = l.icon;
+    if (l.className) a.classList.add(l.className);
+    el.appendChild(a);
+  });
+}
+
+function handleForm(formId, msgId, endpoint) {
+  const form = $(formId);
+  const msg = $(msgId);
+  if (!form) return;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const payload = {};
+    fd.forEach((v, k) => { payload[k] = v; });
+    msg.style.color = '#292929';
+    msg.textContent = 'Submitting…';
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      let result = {};
+      try { result = await res.json(); } catch (err) { /* non-JSON response */ }
+      if (res.ok) {
+        msg.style.color = '#1b5e20';
+        msg.textContent = result.message || 'Thank you! Your submission has been received.';
+        form.reset();
+      } else {
+        msg.style.color = '#B51E35';
+        msg.textContent = result.error || 'There was a problem with your submission. Please try again.';
+      }
+    } catch (err) {
+      msg.style.color = '#B51E35';
+      msg.textContent = 'Could not reach the server. Please make sure the application is running.';
+    }
+    setTimeout(() => { msg.textContent = ''; }, 6000);
+  });
+}
+
+handleForm('membershipForm', 'membershipMsg', '/api/membership');
+handleForm('contactForm', 'contactMsg', '/api/contact');
+
+const mobileBtn = $('mobileMenuBtn');
+const mainNav = $('mainNav');
+mobileBtn.addEventListener('click', () => {
+  const open = mainNav.classList.toggle('open');
+  mobileBtn.setAttribute('aria-expanded', open);
+});
+
+document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+  anchor.addEventListener('click', function (e) {
+    const target = document.querySelector(this.getAttribute('href'));
+    if (target) {
+      e.preventDefault();
+      target.scrollIntoView({ behavior: 'smooth' });
+      mainNav.classList.remove('open');
+    }
+  });
+});
+
+/* ==================== GALLERY SLIDESHOW ==================== */
+const GALLERY_IMAGES = [
+  { src: 'Morepicture.jpeg', caption: 'Club Practice at Albee Hall' },
+  { src: 'Morepicture (2).jpeg', caption: 'Club Event' },
+  { src: 'Morepicture (3).jpeg', caption: 'Club Tournament' },
+  { src: 'Morepicture4.jpeg', caption: 'Club Social Event' },
+  { src: 'Morepicture5.jpg', caption: 'Club Members in Action' }
+];
+
+let slideIndex = 0;
+let slideInterval = null;
+let isPaused = false;
+const SLIDE_DELAY = 4500;
+
+function initSlideshow() {
+  const slidesContainer = $('gallerySlides');
+  const dotsContainer = $('navDots');
+  if (!slidesContainer || !dotsContainer) return;
+
+  slidesContainer.innerHTML = GALLERY_IMAGES.map((img, i) => `
+    <div class="slide ${i === 0 ? 'active' : ''}">
+      <img src="${encodeURI(img.src)}" alt="${img.caption}" class="slide-img" data-caption="${img.caption}">
+      <div class="slide-caption">${img.caption}</div>
+    </div>
+  `).join('');
+
+  dotsContainer.innerHTML = GALLERY_IMAGES.map((_, i) => `
+    <button class="nav-dot ${i === 0 ? 'active' : ''}" onclick="goToSlide(${i})"></button>
+  `).join('');
+
+  startSlideshow();
+}
+
+function startSlideshow() {
+  if (slideInterval) clearInterval(slideInterval);
+  if (isPaused) return;
+  slideInterval = setInterval(() => {
+    nextSlide();
+  }, SLIDE_DELAY);
+}
+
+function stopSlideshow() {
+  if (slideInterval) {
+    clearInterval(slideInterval);
+    slideInterval = null;
+  }
+}
+
+function nextSlide() {
+  goToSlide((slideIndex + 1) % GALLERY_IMAGES.length);
+}
+
+function prevSlide() {
+  goToSlide((slideIndex - 1 + GALLERY_IMAGES.length) % GALLERY_IMAGES.length);
+}
+
+function goToSlide(index) {
+  const slides = document.querySelectorAll('#gallerySlides .slide');
+  const dots = document.querySelectorAll('#navDots .nav-dot');
+  const captions = document.querySelectorAll('#gallerySlides .slide-caption');
+
+  if (!slides.length) return;
+
+  slides[slideIndex].classList.remove('active');
+  dots[slideIndex].classList.remove('active');
+
+  slideIndex = index;
+
+  slides[slideIndex].classList.add('active');
+  dots[slideIndex].classList.add('active');
+
+  // Update caption text if dispatch element exists
+  const activeCaption = slides[slideIndex].querySelector('.slide-caption');
+  if (activeCaption && $('disp-galleryDesc')) {
+    // Keep gallery desc separate, slide caption is on the image itself
+  }
+}
+
+function togglePlayPause() {
+  const btn = $('slidePlayPause');
+  const playIcon = $('slidePlayIcon');
+  const pauseIcon = $('slidePauseIcon');
+  if (!btn) return;
+  isPaused = !isPaused;
+  if (playIcon && pauseIcon) {
+    if (isPaused) {
+      playIcon.style.display = 'block';
+      pauseIcon.style.display = 'none';
+    } else {
+      playIcon.style.display = 'none';
+      pauseIcon.style.display = 'block';
+    }
+  }
+  if (isPaused) {
+    stopSlideshow();
+  } else {
+    startSlideshow();
+  }
+}
+
+function openLightbox(src, alt) {
+  const lb = $('lightbox');
+  const lbImg = $('lightboxImg');
+  if (!lb || !lbImg) return;
+  lbImg.src = src;
+  lbImg.alt = alt;
+  lb.classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeLightbox() {
+  const lb = $('lightbox');
+  if (!lb) return;
+  lb.classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+// Mobile swipe support for slideshow
+let touchStartX = 0;
+let touchEndX = 0;
+const slideshowContainer = document.querySelector('.slideshow-container');
+if (slideshowContainer) {
+  slideshowContainer.addEventListener('touchstart', e => {
+    touchStartX = e.changedTouches[0].screenX;
+    stopSlideshow();
+  }, { passive: true });
+  slideshowContainer.addEventListener('touchend', e => {
+    touchEndX = e.changedTouches[0].screenX;
+    handleSwipe();
+    startSlideshow();
+  }, { passive: true });
+}
+
+function handleSwipe() {
+  const diff = touchStartX - touchEndX;
+  if (Math.abs(diff) > 50) {
+    if (diff > 0) nextSlide(); else prevSlide();
+  }
+}
+
+render();
+initSlideshow();
+
+// Slideshow event listeners
+const slidePrev = $('slidePrev');
+const slideNext = $('slideNext');
+const slidePlayPause = $('slidePlayPause');
+const lightboxClose = $('lightboxClose');
+const lightbox = $('lightbox');
+
+if (slidePrev) slidePrev.addEventListener('click', () => { stopSlideshow(); prevSlide(); startSlideshow(); });
+if (slideNext) slideNext.addEventListener('click', () => { stopSlideshow(); nextSlide(); startSlideshow(); });
+if (slidePlayPause) slidePlayPause.addEventListener('click', togglePlayPause);
+
+// Click on slide to enlarge
+document.addEventListener('click', (e) => {
+  const slideImg = e.target.closest('.slide-img');
+  if (slideImg) {
+    openLightbox(slideImg.src, slideImg.alt);
+  }
+});
+
+if (lightboxClose) lightboxClose.addEventListener('click', closeLightbox);
+if (lightbox) lightbox.addEventListener('click', (e) => {
+  if (e.target === lightbox) closeLightbox();
+});
+
+// Close lightbox on Escape key
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeLightbox();
+});
+</script>
+
+</body>
+</html>

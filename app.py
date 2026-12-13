@@ -1,0 +1,500 @@
+"""
+app.py
+======
+
+Badminton Club UW-Oshkosh - Python application server.
+
+Serves the website's static files (HTML, CSS, JavaScript, images) and exposes a
+JSON API backed by a SQLite database for:
+
+    * membership registrations
+    * contact messages
+    * badminton events
+    * executive board / club info
+    * administrator authentication and authorization
+
+Built entirely with the Python standard library (http.server, sqlite3, json,
+datetime, pathlib, secrets, hashlib, hmac). No third-party packages are used.
+
+Run with:
+
+    python app.py
+
+Optional flags:
+
+    --host HOST          Interface to bind (default: 127.0.0.1)
+    --port PORT          Port to listen on (default: 8000)
+    --db PATH            SQLite database path (default: badminton_club.db)
+    --seed               Load fictional sample data on first run
+    --no-password        Skip admin creation (for automated tests)
+    --reset-admin-password
+                         Change the admin password without deleting data
+
+The administrator account is initialized on first run. Set the ADMIN_PASSWORD
+environment variable to choose the initial password, otherwise a random one is
+generated and printed to the console once.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import secrets
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, ALLOWED_SUBJECTS,
+                      DB_FILENAME, Database, seed_database, validate_choice,
+                      validate_email, validate_event_date, validate_name)
+
+# Directory containing this script (used to locate static files).
+BASE_DIR = Path(__file__).resolve().parent
+
+# Default admin username.
+ADMIN_USERNAME = "owner"
+
+# Maximum size (bytes) of a JSON request body.
+MAX_BODY_BYTES = 64 * 1024
+
+# File extensions that may be served as static assets. Anything else
+# (databases, source code, environment files, Git metadata) is refused so that
+# private data can never be exposed through a direct URL.
+SERVABLE_EXTENSIONS = {
+    ".html", ".htm", ".css", ".js", ".mjs",
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+    ".pdf", ".txt", ".json", ".woff", ".woff2", ".ttf",
+}
+
+# Suffixes that must never be served, even if their extension looks harmless.
+BLOCKED_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".env", ".py", ".pyc", ".git")
+
+
+# ---------------------------------------------------------------------------
+# Small HTTP helpers
+# ---------------------------------------------------------------------------
+
+def json_response(handler, status: int, payload: dict) -> None:
+    """Write a JSON response and end the request."""
+    body = json.dumps(payload).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def read_json_body(handler) -> dict:
+    """Read and parse a JSON request body, returning {} on failure."""
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+    except ValueError:
+        length = 0
+    if length <= 0 or length > MAX_BODY_BYTES:
+        return {}
+    raw = handler.rfile.read(length)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class BadmintonHandler(BaseHTTPRequestHandler):
+    """HTTP request handler: static files + JSON API."""
+
+    server_version = "BadmintonClub/1.0"
+
+    # -- shared state ------------------------------------------------------
+    # These are set on the server instance before serving (see create_server).
+    db: Database = None
+
+    def _get_db(self) -> Database:
+        return self.server.db  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # keep console output concise
+        sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+
+    # -- routing -----------------------------------------------------------
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/admin/"):
+            self.handle_admin_get(path)
+        elif path.startswith("/api/"):
+            self.handle_api_get(path)
+        else:
+            self.serve_static(path)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/membership":
+            self.handle_membership()
+        elif path == "/api/contact":
+            self.handle_contact()
+        elif path == "/api/admin/login":
+            self.handle_login()
+        elif path == "/api/admin/logout":
+            self.handle_logout()
+        elif path == "/api/admin/events":
+            self.handle_admin_event_create()
+        else:
+            json_response(self, 404, {"error": "Not found."})
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/admin/events/"):
+            self.handle_admin_event_update(path)
+        elif path in ("/api/admin/board", "/api/admin/club-info"):
+            self.handle_admin_put(path)
+        else:
+            json_response(self, 404, {"error": "Not found."})
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/admin/events/"):
+            self.handle_admin_event_delete(path)
+        else:
+            json_response(self, 404, {"error": "Not found."})
+
+    # -- authentication ----------------------------------------------------
+    def _require_auth(self) -> int | None:
+        """Return the admin id if the request is authorized, else respond 401."""
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        admin_id = self._get_db().validate_session(token)
+        if admin_id is None:
+            json_response(self, 401, {"error": "Authentication required."})
+            return None
+        return admin_id
+
+    # -- public API --------------------------------------------------------
+    def handle_api_get(self, path):
+        if path == "/api/events":
+            json_response(self, 200, {"events": self._get_db().list_events()})
+        elif path == "/api/health":
+            json_response(self, 200, {"status": "ok"})
+        else:
+            json_response(self, 404, {"error": "Not found."})
+
+    def handle_membership(self):
+        body = read_json_body(self)
+        name = body.get("mName") or body.get("name")
+        email = body.get("mEmail") or body.get("email")
+        role = body.get("mRole") or body.get("role")
+        skill = body.get("mLevel") or body.get("skill_level")
+
+        ok, msg = validate_name(name)
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        ok, msg = validate_email(email)
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        ok, msg = validate_choice(role, ALLOWED_ROLES, "Role")
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        ok, msg = validate_choice(skill, ALLOWED_SKILL_LEVELS, "Skill level")
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+
+        try:
+            membership_id = self._get_db().add_membership(name, email, role, skill)
+        except ValueError as exc:
+            return json_response(self, 409, {"error": str(exc)})
+        return json_response(self, 201, {
+            "message": "Thank you! Your membership registration has been received.",
+            "id": membership_id,
+        })
+
+    def handle_contact(self):
+        body = read_json_body(self)
+        name = body.get("cName") or body.get("name")
+        email = body.get("cEmail") or body.get("email")
+        subject = body.get("cSubject") or body.get("subject")
+        message = body.get("cMessage") or body.get("message")
+
+        ok, msg = validate_name(name)
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        ok, msg = validate_email(email)
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        ok, msg = validate_choice(subject, ALLOWED_SUBJECTS, "Subject")
+        if not ok:
+            return json_response(self, 400, {"error": msg})
+        if message is None or not str(message).strip():
+            return json_response(self, 400, {"error": "Message is required."})
+        if len(str(message)) > 5000:
+            return json_response(self, 400, {"error": "Message is too long."})
+
+        message_id = self._get_db().add_message(name, email, subject, message)
+        return json_response(self, 201, {
+            "message": "Thank you! Your message has been sent.",
+            "id": message_id,
+        })
+
+    # -- admin authentication ---------------------------------------------
+    def handle_login(self):
+        body = read_json_body(self)
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+
+        admin = self._get_db().authenticate(username, password)
+        if admin is None:
+            return json_response(self, 401, {"error": "Incorrect username or password."})
+
+        token = self._get_db().create_session(admin["id"])
+        return json_response(self, 200, {"token": token, "username": admin["username"]})
+
+    def handle_logout(self):
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        if token:
+            self._get_db().delete_session(token)
+        json_response(self, 200, {"message": "Logged out."})
+
+    # -- admin submissions ------------------------------------------------
+    def handle_admin_get(self, path):
+        if self._require_auth() is None:
+            return
+        if path == "/api/admin/submissions":
+            db = self._get_db()
+            json_response(self, 200, {
+                "submissions": db.get_submissions(),
+                "totals": db.submission_totals(),
+            })
+        elif path == "/api/admin/events":
+            json_response(self, 200, {"events": self._get_db().list_events()})
+        elif path == "/api/admin/board":
+            json_response(self, 200, {"board": self._get_db().list_board_members()})
+        elif path == "/api/admin/club-info":
+            json_response(self, 200, {"club_info": self._get_db().get_club_info()})
+        else:
+            json_response(self, 404, {"error": "Not found."})
+
+    # -- admin event create / update / delete -----------------------------
+    def _parse_event(self, body) -> tuple[dict | None, str | None]:
+        """Validate an event payload. Returns (data, error)."""
+        name = body.get("name")
+        date = body.get("event_date") or body.get("date")
+        start = body.get("start_time") or body.get("time")
+        end = body.get("end_time") or ""
+        location = body.get("location") or ""
+        description = body.get("description") or ""
+
+        if name is None or not str(name).strip():
+            return None, "Event name is required."
+        ok, msg = validate_event_date(date)
+        if not ok:
+            return None, msg
+        if start is None or not str(start).strip():
+            return None, "Start time is required."
+        return {
+            "name": name,
+            "event_date": date,
+            "start_time": start,
+            "end_time": end,
+            "location": location,
+            "description": description,
+        }, None
+
+    def handle_admin_event_create(self):
+        if self._require_auth() is None:
+            return
+        data, err = self._parse_event(read_json_body(self))
+        if err:
+            return json_response(self, 400, {"error": err})
+        event_id = self._get_db().add_event(**data)
+        json_response(self, 201, {"message": "Event created.", "id": event_id})
+
+    def handle_admin_event_update(self, path):
+        if self._require_auth() is None:
+            return
+        try:
+            event_id = int(path.rsplit("/", 1)[-1])
+        except ValueError:
+            return json_response(self, 400, {"error": "Invalid event id."})
+        data, err = self._parse_event(read_json_body(self))
+        if err:
+            return json_response(self, 400, {"error": err})
+        if not self._get_db().update_event(event_id, **data):
+            return json_response(self, 404, {"error": "Event not found."})
+        json_response(self, 200, {"message": "Event updated."})
+
+    def handle_admin_event_delete(self, path):
+        if self._require_auth() is None:
+            return
+        try:
+            event_id = int(path.rsplit("/", 1)[-1])
+        except ValueError:
+            return json_response(self, 400, {"error": "Invalid event id."})
+        if not self._get_db().delete_event(event_id):
+            return json_response(self, 404, {"error": "Event not found."})
+        json_response(self, 200, {"message": "Event deleted."})
+
+    # -- admin board / club info ------------------------------------------
+    def handle_admin_put(self, path):
+        if self._require_auth() is None:
+            return
+        if path == "/api/admin/board":
+            body = read_json_body(self)
+            members = body.get("board")
+            if not isinstance(members, list):
+                return json_response(self, 400, {"error": "Expected a board list."})
+            self._get_db().replace_board_members(members)
+            return json_response(self, 200, {"message": "Board updated."})
+        if path == "/api/admin/club-info":
+            body = read_json_body(self)
+            data = body.get("club_info")
+            if not isinstance(data, dict):
+                return json_response(self, 400, {"error": "Expected club_info object."})
+            self._get_db().set_club_info(data)
+            return json_response(self, 200, {"message": "Club info updated."})
+        json_response(self, 404, {"error": "Not found."})
+
+    # -- static file serving ----------------------------------------------
+    def serve_static(self, path):
+        if path == "/":
+            path = "/index.html"
+
+        # Decode percent-encoded characters (e.g. %20 for spaces in image
+        # filenames such as "Morepicture (2).jpeg").
+        path = unquote(path)
+
+        # Reject any path that traverses into a hidden entry (".git", ".env",
+        # etc.) or targets a blocked file (database, source, environment).
+        rel = path.lstrip("/")
+        parts = [p for p in rel.split("/") if p]
+        if any(part.startswith(".") for part in parts):
+            return json_response(self, 404, {"error": "Not found."})
+        lowered = rel.lower()
+        if any(lowered.endswith(suffix) for suffix in BLOCKED_SUFFIXES):
+            return json_response(self, 404, {"error": "Not found."})
+
+        # Only serve files with a known-safe web extension.
+        if Path(rel).suffix.lower() not in SERVABLE_EXTENSIONS:
+            return json_response(self, 404, {"error": "Not found."})
+
+        # Resolve safely within BASE_DIR to prevent path traversal.
+        target = (BASE_DIR / rel).resolve()
+        if not str(target).startswith(str(BASE_DIR)) or not target.is_file():
+            return json_response(self, 404, {"error": "File not found."})
+
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript",):
+            ctype += "; charset=utf-8"
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+# ---------------------------------------------------------------------------
+# Server setup
+# ---------------------------------------------------------------------------
+
+def initialize_admin(db: Database, skip: bool) -> None:
+    """Create the initial admin account and print credentials if generated."""
+    if skip:
+        return
+    if db.get_admin(ADMIN_USERNAME) is not None:
+        return
+
+    password = os.environ.get("ADMIN_PASSWORD")
+    generated = False
+    if not password:
+        password = secrets.token_urlsafe(8)
+        generated = True
+
+    db.create_admin(ADMIN_USERNAME, password)
+
+    print("=" * 62)
+    print("Administrator account initialized")
+    print(f"  Username: {ADMIN_USERNAME}")
+    print(f"  Password: {password}")
+    if generated:
+        print("  (A random password was generated because ADMIN_PASSWORD was")
+        print("   not set. Save it now - it will not be shown again.)")
+    print("=" * 62)
+
+
+def create_server(db: Database, host: str, port: int) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), BadmintonHandler)
+    server.db = db  # type: ignore[attr-defined]
+    return server
+
+
+def reset_admin_password(db: Database) -> None:
+    """Change the existing admin password without touching saved submissions.
+
+    The new password is read from the ADMIN_PASSWORD environment variable or,
+    if that is unset, prompted for interactively. Submissions, events, and
+    board data are left untouched.
+    """
+    if db.get_admin(ADMIN_USERNAME) is None:
+        print("No administrator account exists yet. Run `python app.py` first.")
+        return
+
+    password = os.environ.get("ADMIN_PASSWORD")
+    if not password:
+        try:
+            password = input("Enter a new administrator password: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nNo password entered; aborting.")
+            return
+
+    if not password:
+        print("Password cannot be empty; aborting.")
+        return
+
+    db.update_admin_password(ADMIN_USERNAME, password)
+    print(f"Password updated for administrator '{ADMIN_USERNAME}'.")
+    print("Existing submissions, events, and board data were preserved.")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Badminton Club UW-Oshkosh server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--db", default=DB_FILENAME)
+    parser.add_argument("--seed", action="store_true",
+                        help="Load fictional sample data on first run")
+    parser.add_argument("--no-password", action="store_true",
+                        help="Skip admin creation (for automated tests)")
+    parser.add_argument("--reset-admin-password", action="store_true",
+                        help="Change the admin password without deleting data")
+    args = parser.parse_args(argv)
+
+    db = Database(args.db)
+
+    if args.reset_admin_password:
+        reset_admin_password(db)
+        db.close()
+        return 0
+
+    if args.seed:
+        seed_database(db)
+
+    initialize_admin(db, args.no_password)
+
+    server = create_server(db, args.host, args.port)
+    url = f"http://{args.host}:{args.port}"
+    print(f"Serving Badminton Club UW-Oshkosh at {url}")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+    finally:
+        server.server_close()
+        db.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

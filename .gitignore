@@ -29,3 +29,8 @@ desktop.ini
 *.db-wal
 *.db-shm
 *.db-journal
+
+# Local backups/exports (may contain personal information)
+*.csv
+*.dump
+backups/

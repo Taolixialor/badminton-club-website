@@ -126,29 +126,68 @@ create index if not exists sessions_expires_at_idx
     on public.sessions (expires_at);
 
 -- ---------------------------------------------------------------------------
+-- rate_limit_hits / login_attempts: persistent abuse protection counters
+-- (stored in the database so limits and lockouts survive app restarts)
+-- ---------------------------------------------------------------------------
+create table if not exists public.rate_limit_hits (
+    id          bigint generated always as identity primary key,
+    limiter_key text not null,
+    hit_at      timestamptz not null default now()
+);
+create index if not exists rate_limit_hits_key_time_idx
+    on public.rate_limit_hits (limiter_key, hit_at);
+
+create table if not exists public.login_attempts (
+    id           bigint generated always as identity primary key,
+    limiter_key  text not null,
+    attempted_at timestamptz not null default now()
+);
+create index if not exists login_attempts_key_time_idx
+    on public.login_attempts (limiter_key, attempted_at);
+
+-- ---------------------------------------------------------------------------
+-- admin_activity_log: audit trail of administrator actions
+-- (actions/targets only -- never submission contents)
+-- ---------------------------------------------------------------------------
+create table if not exists public.admin_activity_log (
+    id             bigint generated always as identity primary key,
+    admin_username text not null,
+    action         text not null,
+    target         text,
+    created_at     timestamptz not null default now()
+);
+create index if not exists admin_activity_log_created_at_idx
+    on public.admin_activity_log (created_at desc);
+
+-- ---------------------------------------------------------------------------
 -- Row Level Security: enable on every table, create NO permissive policies.
 -- With RLS enabled and no policies, the `anon` and `authenticated` roles are
 -- denied all access. Only the secret/service-role key used by the Python
 -- server (which bypasses RLS) can read or write these tables.
 -- ---------------------------------------------------------------------------
-alter table public.memberships   enable row level security;
-alter table public.messages      enable row level security;
-alter table public.events        enable row level security;
-alter table public.board_members enable row level security;
-alter table public.club_info     enable row level security;
-alter table public.admins        enable row level security;
-alter table public.sessions      enable row level security;
+alter table public.memberships        enable row level security;
+alter table public.messages           enable row level security;
+alter table public.events             enable row level security;
+alter table public.board_members      enable row level security;
+alter table public.club_info          enable row level security;
+alter table public.admins             enable row level security;
+alter table public.sessions           enable row level security;
+alter table public.rate_limit_hits    enable row level security;
+alter table public.login_attempts     enable row level security;
+alter table public.admin_activity_log enable row level security;
 
 -- Defense in depth: strip any default table privileges from the public API
 -- roles, and explicitly grant full access to the server's service role.
 revoke all on public.memberships, public.messages, public.events,
              public.board_members, public.club_info, public.admins,
-             public.sessions
+             public.sessions, public.rate_limit_hits, public.login_attempts,
+             public.admin_activity_log
     from anon, authenticated;
 
 grant all on public.memberships, public.messages, public.events,
              public.board_members, public.club_info, public.admins,
-             public.sessions
+             public.sessions, public.rate_limit_hits, public.login_attempts,
+             public.admin_activity_log
     to service_role;
 
 grant usage, select on all sequences in schema public to service_role;

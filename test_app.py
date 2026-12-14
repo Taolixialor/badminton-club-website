@@ -16,6 +16,7 @@ Run with:
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -25,12 +26,15 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest import mock
 
-from app import BadmintonHandler, create_server
+from app import (BadmintonHandler, create_server, extract_client_ip,
+                 initialize_admin)
 from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, Database,
                       DatabaseUnavailableError, hash_password, seed_database,
-                      validate_choice, validate_email, validate_event_date,
-                      validate_name, verify_password)
+                      validate_admin_password, validate_choice,
+                      validate_email, validate_event_date, validate_name,
+                      verify_password)
 from security import LoginGuard, RateLimiter, message_looks_like_spam
 from supabase_db import (SupabaseDatabase, SupabaseError, create_database)
 
@@ -168,12 +172,12 @@ class DatabaseTests(unittest.TestCase):
             reopened.close()
 
     def test_admin_auth(self):
-        self.db.create_admin("owner", "topsecret")
-        self.assertIsNotNone(self.db.authenticate("owner", "topsecret"))
+        self.db.create_admin("owner", "topsecret-123")
+        self.assertIsNotNone(self.db.authenticate("owner", "topsecret-123"))
         self.assertIsNone(self.db.authenticate("owner", "wrong"))
 
     def test_session_flow(self):
-        admin_id = self.db.create_admin("owner", "topsecret")
+        admin_id = self.db.create_admin("owner", "topsecret-123")
         token = self.db.create_session(admin_id)
         self.assertEqual(self.db.validate_session(token), admin_id)
         self.db.delete_session(token)
@@ -229,6 +233,10 @@ class ApiTests(unittest.TestCase):
             return json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return {}
+
+    def setUp(self):
+        self.db.clear_rate_limits()
+        self.db.clear_login_failures()
 
     def test_health(self):
         status, _ = self._request("GET", "/api/health")
@@ -407,6 +415,9 @@ class SecurityApiTests(unittest.TestCase):
     def setUp(self):
         self.server.rate_limiter.clear()
         self.server.login_guard.clear()
+        if hasattr(self, "db"):
+            self.db.clear_rate_limits()
+            self.db.clear_login_failures()
 
     def _request(self, method, path, payload=None, token=None):
         url = f"http://127.0.0.1:{self.port}{path}"
@@ -510,6 +521,8 @@ class DemoModeTests(unittest.TestCase):
 
     def setUp(self):
         self.server.rate_limiter.clear()
+        self.db.clear_rate_limits()
+        self.db.clear_login_failures()
 
     def _request(self, method, path, payload=None, token=None):
         url = f"http://127.0.0.1:{self.port}{path}"
@@ -592,7 +605,8 @@ class FakePostgrest:
     """
 
     TABLES = ("memberships", "messages", "events", "board_members",
-              "club_info", "admins", "sessions")
+              "club_info", "admins", "sessions", "rate_limit_hits",
+              "login_attempts", "admin_activity_log")
 
     def __init__(self, expected_key="test-secret"):
         self.expected_key = expected_key
@@ -824,17 +838,17 @@ class SupabaseUnitTests(unittest.TestCase):
 
     # -- authentication & sessions ------------------------------------------
     def test_admin_auth_and_password_update(self):
-        self.db.create_admin("owner", "topsecret")
-        self.assertIsNotNone(self.db.authenticate("owner", "topsecret"))
+        self.db.create_admin("owner", "topsecret-123")
+        self.assertIsNotNone(self.db.authenticate("owner", "topsecret-123"))
         self.assertIsNone(self.db.authenticate("owner", "wrong"))
         self.assertTrue(self.db.update_admin_password("owner", "new-password"))
-        self.assertIsNone(self.db.authenticate("owner", "topsecret"))
+        self.assertIsNone(self.db.authenticate("owner", "topsecret-123"))
         self.assertIsNotNone(self.db.authenticate("owner", "new-password"))
         with self.assertRaises(ValueError):
-            self.db.create_admin("owner", "again")
+            self.db.create_admin("owner", "again-password-123")
 
     def test_sessions_stored_hashed_and_validate(self):
-        admin_id = self.db.create_admin("owner", "topsecret")
+        admin_id = self.db.create_admin("owner", "topsecret-123")
         token = self.db.create_session(admin_id)
         stored = self.fake.tables["sessions"][0]
         self.assertNotEqual(stored["token_hash"], token)
@@ -844,7 +858,7 @@ class SupabaseUnitTests(unittest.TestCase):
         self.assertIsNone(self.db.validate_session(token))
 
     def test_expired_session_rejected(self):
-        admin_id = self.db.create_admin("owner", "topsecret")
+        admin_id = self.db.create_admin("owner", "topsecret-123")
         token = self.db.create_session(admin_id)
         self.fake.tables["sessions"][0]["expires_at"] = "2000-01-01T00:00:00+00:00"
         self.assertIsNone(self.db.validate_session(token))
@@ -897,6 +911,9 @@ class SupabaseApiTests(unittest.TestCase):
     def setUp(self):
         self.server.rate_limiter.clear()
         self.server.login_guard.clear()
+        if hasattr(self, "db"):
+            self.db.clear_rate_limits()
+            self.db.clear_login_failures()
         self.fake.fail = False
 
     def _request(self, method, path, payload=None, token=None):
@@ -986,6 +1003,359 @@ class SupabaseApiTests(unittest.TestCase):
             self.assertNotIn("test-secret", json.dumps(body))
         finally:
             self.fake.fail = False
+
+
+# ---------------------------------------------------------------------------
+# Unit tests - password policy, session revocation, persistent counters
+# ---------------------------------------------------------------------------
+
+class PasswordPolicyTests(unittest.TestCase):
+    def test_minimum_length_enforced_by_validator(self):
+        ok, _ = validate_admin_password("short")
+        self.assertFalse(ok)
+        ok, _ = validate_admin_password("long-enough-password")
+        self.assertTrue(ok)
+
+    def test_create_admin_rejects_short_password(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        db = Database(path)
+        try:
+            with self.assertRaises(ValueError):
+                db.create_admin("owner", "short")
+        finally:
+            db.close()
+            os.remove(path)
+
+    def test_password_change_revokes_sessions_sqlite(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        db = Database(path)
+        try:
+            admin_id = db.create_admin("owner", "first-password-123")
+            token = db.create_session(admin_id)
+            self.assertEqual(db.validate_session(token), admin_id)
+            self.assertTrue(db.update_admin_password("owner", "second-password-456"))
+            self.assertIsNone(db.validate_session(token))  # revoked
+            self.assertIsNotNone(db.authenticate("owner", "second-password-456"))
+            with self.assertRaises(ValueError):
+                db.update_admin_password("owner", "short")
+        finally:
+            db.close()
+            os.remove(path)
+
+    def test_initialize_admin_rejects_weak_env_password(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        db = Database(path)
+        try:
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"ADMIN_PASSWORD": "short"}):
+                with contextlib.redirect_stdout(out):
+                    initialize_admin(db, False)
+            printed = out.getvalue()
+            generated = [line.split("Password:", 1)[1].strip()
+                         for line in printed.splitlines() if "Password:" in line][0]
+            self.assertGreaterEqual(len(generated), 12)
+            self.assertNotEqual(generated, "short")
+            self.assertIsNotNone(db.authenticate("owner", generated))
+        finally:
+            db.close()
+            os.remove(path)
+
+
+class ClientIpTests(unittest.TestCase):
+    def test_trusted_last_hop_used(self):
+        # Render appends the real client IP last; earlier entries are spoofable.
+        self.assertEqual(
+            extract_client_ip("1.2.3.4, 203.0.113.9", "10.0.0.1"), "203.0.113.9")
+
+    def test_single_entry(self):
+        self.assertEqual(extract_client_ip("203.0.113.9", "10.0.0.1"), "203.0.113.9")
+
+    def test_fallback_to_remote(self):
+        self.assertEqual(extract_client_ip("", "10.0.0.1"), "10.0.0.1")
+        self.assertEqual(extract_client_ip(None, "10.0.0.1"), "10.0.0.1")
+
+
+class PersistentCounterTests(unittest.TestCase):
+    """Database-backed limiter/lockout counters must survive a reopen."""
+
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.db = Database(self.db_path)
+
+    def tearDown(self):
+        self.db.close()
+        if os.path.exists(self.db_path):
+            os.remove(self.db_path)
+
+    def test_rate_limit_persists_across_reopen(self):
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertFalse(self.db.rate_limit_allow("k", 2, 60.0))
+        self.db.close()
+        reopened = Database(self.db_path)
+        try:
+            self.assertFalse(reopened.rate_limit_allow("k", 2, 60.0))
+        finally:
+            reopened.close()
+        self.db = Database(self.db_path)  # for tearDown
+
+    def test_login_lockout_persists_across_reopen(self):
+        for _ in range(3):
+            self.db.record_login_failure("k")
+        self.db.close()
+        reopened = Database(self.db_path)
+        try:
+            self.assertTrue(reopened.login_is_locked("k", 3, 60.0))
+            reopened.reset_login_failures("k")
+            self.assertFalse(reopened.login_is_locked("k", 3, 60.0))
+        finally:
+            reopened.close()
+        self.db = Database(self.db_path)
+
+    def test_delete_submission_and_activity_log(self):
+        mid = self.db.add_membership("Del", "del-me@example.com", "Staff", "Beginner")
+        self.assertTrue(self.db.delete_membership(mid))
+        self.assertFalse(self.db.delete_membership(mid))
+        msg_id = self.db.add_message("Del", "del2@example.com", "Other", "bye")
+        self.assertTrue(self.db.delete_message(msg_id))
+        self.assertFalse(self.db.delete_message(msg_id))
+        self.db.log_admin_activity("owner", "submission.delete", f"memberships/{mid}")
+        entries = self.db.list_admin_activity()
+        self.assertEqual(entries[0]["action"], "submission.delete")
+        self.assertEqual(entries[0]["target"], f"memberships/{mid}")
+
+
+# ---------------------------------------------------------------------------
+# Unit tests - Supabase hardening (deletion, revocation, persistent limits)
+# ---------------------------------------------------------------------------
+
+class SupabaseHardeningUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakePostgrest(expected_key="test-secret")
+        self.db = SupabaseDatabase(
+            "https://example.supabase.co", "test-secret", opener=self.fake)
+
+    def test_delete_submissions(self):
+        mid = self.db.add_membership("Del", "del@example.com", "Staff", "Beginner")
+        self.assertTrue(self.db.delete_membership(mid))
+        self.assertFalse(self.db.delete_membership(mid))
+        msg_id = self.db.add_message("Del", "d2@example.com", "Other", "bye")
+        self.assertTrue(self.db.delete_message(msg_id))
+        self.assertFalse(self.db.delete_message(msg_id))
+
+    def test_password_change_revokes_sessions(self):
+        admin_id = self.db.create_admin("owner", "first-password-123")
+        token = self.db.create_session(admin_id)
+        self.assertEqual(self.db.validate_session(token), admin_id)
+        self.assertTrue(self.db.update_admin_password("owner", "second-password-456"))
+        self.assertIsNone(self.db.validate_session(token))
+        self.assertEqual(self.fake.tables["sessions"], [])
+
+    def test_persistent_rate_limit_and_lockout(self):
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertFalse(self.db.rate_limit_allow("k", 2, 60.0))
+        # A new client over the same backend still sees the counters.
+        restarted = SupabaseDatabase("https://example.supabase.co", "test-secret",
+                                     opener=self.fake)
+        self.assertFalse(restarted.rate_limit_allow("k", 2, 60.0))
+        for _ in range(3):
+            restarted.record_login_failure("u:1.2.3.4")
+        self.assertTrue(restarted.login_is_locked("u:1.2.3.4", 3, 60.0))
+        restarted.reset_login_failures("u:1.2.3.4")
+        self.assertFalse(restarted.login_is_locked("u:1.2.3.4", 3, 60.0))
+
+    def test_activity_log(self):
+        self.db.log_admin_activity("owner", "event.create", "events/1")
+        entries = self.db.list_admin_activity()
+        self.assertEqual(entries[0]["action"], "event.create")
+        self.assertEqual(entries[0]["target"], "events/1")
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - hardening (headers, cookies/CSRF, delete/export/audit)
+# ---------------------------------------------------------------------------
+
+class HardeningApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.db.create_admin("owner", "test-password-123")
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=False)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def setUp(self):
+        self.server.rate_limiter.clear()
+        self.server.login_guard.clear()
+        self.db.clear_rate_limits()
+        self.db.clear_login_failures()
+
+    def _request(self, method, path, payload=None, token=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, self._parse_body(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, self._parse_body(exc.read())
+
+    def _raw(self, method, path, payload=None, headers=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        if payload is not None:
+            req.add_header("Content-Type", "application/json")
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                return resp.status, hdrs, resp.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                hdrs = {k.lower(): v for k, v in exc.headers.items()}
+                return exc.code, hdrs, exc.read()
+
+    @staticmethod
+    def _parse_body(body):
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+
+    def _login(self):
+        status, body = self._request("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        self.assertEqual(status, 200, body)
+        return body["token"]
+
+    def _login_cookie(self):
+        status, headers, _body = self._raw("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        self.assertEqual(status, 200)
+        set_cookie = headers.get("set-cookie", "")
+        self.assertIn("admin_session=", set_cookie)
+        return set_cookie.split(";", 1)[0], set_cookie
+
+    def test_security_headers_present(self):
+        status, headers, _ = self._raw("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertIn("default-src 'self'", headers.get("content-security-policy", ""))
+        self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(headers.get("x-frame-options"), "DENY")
+        status, headers, _ = self._raw("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("content-security-policy", headers)
+
+    def test_cookie_login_and_authenticated_get(self):
+        cookie, set_cookie = self._login_cookie()
+        self.assertIn("httponly", set_cookie.lower())
+        self.assertIn("samesite=lax", set_cookie.lower())
+        # Cookie-only request (no Authorization header) must succeed.
+        status, _hdrs, raw = self._raw("GET", "/api/admin/submissions",
+                                       headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("submissions", json.loads(raw.decode()))
+
+    def test_cookie_mutation_requires_csrf_header(self):
+        cookie, _ = self._login_cookie()
+        payload = {"name": "CSRF Test", "event_date": "2027-04-01",
+                   "start_time": "5:00 PM"}
+        status, _h, _b = self._raw("POST", "/api/admin/events", payload,
+                                   headers={"Cookie": cookie})
+        self.assertEqual(status, 403)
+        status, _h, _b = self._raw(
+            "POST", "/api/admin/events", payload,
+            headers={"Cookie": cookie, "X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(status, 201)
+
+    def test_bearer_mutation_without_csrf_header_still_works(self):
+        token = self._login()
+        status, _ = self._request("POST", "/api/admin/events", {
+            "name": "Bearer Event", "event_date": "2027-04-02",
+            "start_time": "5:00 PM",
+        }, token=token)
+        self.assertEqual(status, 201)
+
+    def test_delete_submission_flow(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Delete Me", "mEmail": "delete-me@example.com",
+            "mRole": "Staff", "mLevel": "Beginner",
+        })
+        self.assertEqual(status, 201)
+        token = self._login()
+        status, body = self._request("GET", "/api/admin/submissions", token=token)
+        entry = [s for s in body["submissions"]
+                 if s["email"] == "delete-me@example.com"][0]
+        # Unauthenticated deletion is rejected before anything happens.
+        status, _ = self._request(
+            "DELETE", f"/api/admin/submissions/memberships/{entry['id']}")
+        self.assertEqual(status, 401)
+        status, _ = self._request(
+            "DELETE", f"/api/admin/submissions/memberships/{entry['id']}", token=token)
+        self.assertEqual(status, 200)
+        status, body = self._request("GET", "/api/admin/submissions", token=token)
+        self.assertNotIn("delete-me@example.com",
+                         [s["email"] for s in body["submissions"]])
+        status, _ = self._request(
+            "DELETE", f"/api/admin/submissions/memberships/{entry['id']}", token=token)
+        self.assertEqual(status, 404)
+
+    def test_csv_export(self):
+        self._request("POST", "/api/membership", {
+            "mName": "Export Me", "mEmail": "export-me@example.com",
+            "mRole": "UWO Student", "mLevel": "Advanced",
+        })
+        token = self._login()
+        status, headers, raw = self._raw(
+            "GET", "/api/admin/export/submissions.csv",
+            headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+        self.assertIn("text/csv", headers.get("content-type", ""))
+        text = raw.decode("utf-8")
+        self.assertIn("type,id,name,email,created_at", text)
+        self.assertIn("export-me@example.com", text)
+        status, _h, _b = self._raw("GET", "/api/admin/export/submissions.csv")
+        self.assertEqual(status, 401)
+
+    def test_activity_log_records_actions(self):
+        token = self._login()
+        self._request("POST", "/api/admin/events", {
+            "name": "Logged Event", "event_date": "2027-04-03",
+            "start_time": "5:00 PM",
+        }, token=token)
+        status, body = self._request("GET", "/api/admin/activity", token=token)
+        self.assertEqual(status, 200)
+        actions = [a["action"] for a in body["activity"]]
+        self.assertIn("login", actions)
+        self.assertIn("event.create", actions)
+        status, _ = self._request("GET", "/api/admin/activity")
+        self.assertEqual(status, 401)
 
 
 if __name__ == "__main__":

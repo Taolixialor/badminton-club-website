@@ -56,19 +56,23 @@ Environment variables:
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import mimetypes
 import os
 import secrets
 import sys
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, ALLOWED_SUBJECTS,
-                      DB_FILENAME, Database, DatabaseUnavailableError,
-                      seed_database, validate_choice, validate_email,
-                      validate_event_date, validate_name)
+                      DB_FILENAME, SESSION_LIFETIME_HOURS, Database,
+                      DatabaseUnavailableError, seed_database, validate_admin_password,
+                      validate_choice, validate_email, validate_event_date,
+                      validate_name)
 from security import LoginGuard, RateLimiter, message_looks_like_spam
 from supabase_db import SupabaseDatabase, SupabaseError, create_database
 
@@ -101,18 +105,63 @@ SERVABLE_EXTENSIONS = {
 # Suffixes that must never be served, even if their extension looks harmless.
 BLOCKED_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".env", ".py", ".pyc", ".git")
 
+# Content-Security-Policy sent with every response. The site needs inline
+# scripts/styles (single-file pages), Google Fonts, and the ui-avatars
+# fallback images used by board photos; everything else stays same-origin.
+# In particular, the browser never talks to Supabase directly (connect-src
+# 'self'), so the secret key can never be needed client-side.
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: https://ui-avatars.com; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+# Name of the HttpOnly cookie carrying the admin session token.
+SESSION_COOKIE_NAME = "admin_session"
+
+
+def add_security_headers(handler) -> None:
+    """Add standard browser security headers to a response being built."""
+    handler.send_header("Content-Security-Policy", CSP_POLICY)
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("X-Frame-Options", "DENY")
+    handler.send_header("Referrer-Policy", "no-referrer")
+
+
+def extract_client_ip(forwarded_for, remote_addr) -> str:
+    """Return the trusted client IP behind Render's proxy.
+
+    Render appends the originating client IP as the **last** entry of
+    X-Forwarded-For. Earlier entries are client-supplied and spoofable, so
+    only the last entry is trusted for rate limiting / lockout keys.
+    """
+    if forwarded_for:
+        parts = [p.strip() for p in str(forwarded_for).split(",") if p.strip()]
+        if parts:
+            return parts[-1]
+    return remote_addr
+
 
 # ---------------------------------------------------------------------------
 # Small HTTP helpers
 # ---------------------------------------------------------------------------
 
-def json_response(handler, status: int, payload: dict) -> None:
+def json_response(handler, status: int, payload: dict, extra_headers=None) -> None:
     """Write a JSON response and end the request."""
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
+    add_security_headers(handler)
+    for key, value in (extra_headers or {}).items():
+        handler.send_header(key, value)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -157,19 +206,36 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         return self.server.demo_mode  # type: ignore[attr-defined]
 
     def _client_ip(self) -> str:
-        """Return the best available client IP (handles reverse proxies)."""
-        forwarded = self.headers.get("X-Forwarded-For", "")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-        return self.client_address[0]
+        """Return the trusted client IP (last X-Forwarded-For hop on Render)."""
+        return extract_client_ip(self.headers.get("X-Forwarded-For", ""),
+                                 self.client_address[0])
 
     def _check_rate_limit(self, scope: str) -> bool:
-        """Return True if the request is within limits, else respond 429."""
+        """Return True if the request is within limits, else respond 429.
+
+        Limits are recorded in the database when the backend supports it, so
+        they persist across restarts; otherwise an in-memory fallback is used.
+        """
         key = f"{scope}:{self._client_ip()}"
-        if self._rate_limiter().allow(key):
+        db = self._get_db()
+        if hasattr(db, "rate_limit_allow"):
+            allowed = db.rate_limit_allow(key, PUBLIC_RATE_LIMIT, PUBLIC_RATE_WINDOW)
+        else:
+            allowed = self._rate_limiter().allow(key)
+        if allowed:
             return True
         json_response(self, 429, {"error": "Too many requests. Please try again later."})
         return False
+
+    def _log_activity(self, action: str, target: str = "", username=None) -> None:
+        """Best-effort admin activity logging (never breaks the main action)."""
+        try:
+            self._get_db().log_admin_activity(
+                username or getattr(self, "_current_admin_username", "admin"),
+                action, target,
+            )
+        except Exception:
+            pass
 
     def log_message(self, fmt, *args):  # keep console output concise
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
@@ -250,20 +316,79 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 
     def _route_delete(self):
         path = urlparse(self.path).path
-        if path.startswith("/api/admin/events/"):
+        if path.startswith("/api/admin/submissions/"):
+            self.handle_submission_delete(path)
+        elif path.startswith("/api/admin/events/"):
             self.handle_admin_event_delete(path)
         else:
             json_response(self, 404, {"error": "Not found."})
 
     # -- authentication ----------------------------------------------------
-    def _require_auth(self) -> int | None:
-        """Return the admin id if the request is authorized, else respond 401."""
+    def _is_https(self) -> bool:
+        proto = (self.headers.get("X-Forwarded-Proto", "") or "").split(",")[0].strip().lower()
+        return proto == "https"
+
+    def _session_cookie_header(self, token: str, max_age: int) -> str:
+        parts = [
+            f"{SESSION_COOKIE_NAME}={token}",
+            "Path=/",
+            f"Max-Age={int(max_age)}",
+            "HttpOnly",
+            "SameSite=Lax",
+        ]
+        if self._is_https():
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return ""
+        try:
+            parsed = SimpleCookie()
+            parsed.load(raw)
+            morsel = parsed.get(SESSION_COOKIE_NAME)
+            return morsel.value if morsel else ""
+        except Exception:
+            return ""
+
+    def _request_token(self) -> tuple[str, bool]:
+        """Return (token, via_cookie) from the Bearer header or session cookie."""
         auth = self.headers.get("Authorization", "")
-        token = auth[7:] if auth.startswith("Bearer ") else ""
-        admin_id = self._get_db().validate_session(token)
+        if auth.startswith("Bearer "):
+            return auth[7:].strip(), False
+        token = self._cookie_token()
+        return token, bool(token)
+
+    def _require_auth(self, method: str = "GET") -> int | None:
+        """Return the admin id if authorized, else respond 401 (or 403/CSRF).
+
+        Accepts either a Bearer token (API clients/tests) or the HttpOnly
+        session cookie (dashboard). Cookie-authenticated mutating requests
+        must also send ``X-Requested-With: XMLHttpRequest`` -- a custom
+        header cross-site forms cannot set without a CORS preflight (which
+        this app never grants), giving effective CSRF protection. Bearer
+        requests need no header because that credential is not ambient.
+        """
+        token, via_cookie = self._request_token()
+        admin_id = self._get_db().validate_session(token) if token else None
         if admin_id is None:
             json_response(self, 401, {"error": "Authentication required."})
             return None
+        if via_cookie and str(method).upper() not in ("GET", "HEAD", "OPTIONS"):
+            if self.headers.get("X-Requested-With", "") != "XMLHttpRequest":
+                json_response(self, 403, {
+                    "error": "Forbidden: missing CSRF protection header."
+                })
+                return None
+        # Remember who is acting, for the activity log (best-effort).
+        self._current_admin_username = str(admin_id)
+        try:
+            admin = self._get_db().get_admin_by_id(admin_id)
+            if admin:
+                self._current_admin_username = admin["username"]
+        except Exception:
+            pass
         return admin_id
 
     # -- public API --------------------------------------------------------
@@ -401,6 +526,26 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         })
 
     # -- admin authentication ---------------------------------------------
+    def _login_is_locked(self, guard_key: str) -> bool:
+        db = self._get_db()
+        if hasattr(db, "login_is_locked"):
+            return db.login_is_locked(guard_key, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_SECONDS)
+        return self._login_guard().is_locked(guard_key)
+
+    def _record_login_failure(self, guard_key: str) -> None:
+        db = self._get_db()
+        if hasattr(db, "record_login_failure"):
+            db.record_login_failure(guard_key)
+        else:
+            self._login_guard().record_failure(guard_key)
+
+    def _reset_login_failures(self, guard_key: str) -> None:
+        db = self._get_db()
+        if hasattr(db, "reset_login_failures"):
+            db.reset_login_failures(guard_key)
+        else:
+            self._login_guard().reset(guard_key)
+
     def handle_login(self):
         if self._reject_oversized():
             return
@@ -409,38 +554,64 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         password = str(body.get("password", ""))
 
         # Lockout key combines the username and client IP to prevent both
-        # targeted brute-force and distributed guessing.
+        # targeted brute-force and distributed guessing. Counters are stored
+        # in the database, so lockouts survive application restarts.
         guard_key = f"{username.lower()}:{self._client_ip()}"
-        if self._login_guard().is_locked(guard_key):
+        if self._login_is_locked(guard_key):
             return json_response(self, 429, {
                 "error": "Too many failed login attempts. Please try again later."
             })
 
         admin = self._get_db().authenticate(username, password)
         if admin is None:
-            self._login_guard().record_failure(guard_key)
+            self._record_login_failure(guard_key)
             return json_response(self, 401, {"error": "Incorrect username or password."})
 
-        self._login_guard().reset(guard_key)
+        self._reset_login_failures(guard_key)
         token = self._get_db().create_session(admin["id"])
-        return json_response(self, 200, {"token": token, "username": admin["username"]})
+        self._current_admin_username = admin["username"]
+        self._log_activity("login", "", username=admin["username"])
+        cookie = self._session_cookie_header(
+            token, SESSION_LIFETIME_HOURS * 3600)
+        # The JSON token is retained for API-client/test compatibility; the
+        # dashboard itself relies on the HttpOnly cookie and does not store it.
+        return json_response(
+            self, 200, {"token": token, "username": admin["username"]},
+            extra_headers={"Set-Cookie": cookie},
+        )
 
     def handle_logout(self):
-        auth = self.headers.get("Authorization", "")
-        token = auth[7:] if auth.startswith("Bearer ") else ""
+        token, _via_cookie = self._request_token()
         if token:
+            try:
+                admin_id = self._get_db().validate_session(token)
+                if admin_id is not None:
+                    admin = self._get_db().get_admin_by_id(admin_id)
+                    self._current_admin_username = (
+                        admin["username"] if admin else str(admin_id))
+                    self._log_activity("logout")
+            except Exception:
+                pass
             self._get_db().delete_session(token)
-        json_response(self, 200, {"message": "Logged out."})
+        clear_cookie = self._session_cookie_header("", 0)
+        json_response(self, 200, {"message": "Logged out."},
+                      extra_headers={"Set-Cookie": clear_cookie})
 
     # -- admin submissions ------------------------------------------------
     def handle_admin_get(self, path):
-        if self._require_auth() is None:
+        if self._require_auth("GET") is None:
             return
         if path == "/api/admin/submissions":
             db = self._get_db()
             json_response(self, 200, {
                 "submissions": db.get_submissions(),
                 "totals": db.submission_totals(),
+            })
+        elif path == "/api/admin/export/submissions.csv":
+            self._send_submissions_csv()
+        elif path == "/api/admin/activity":
+            json_response(self, 200, {
+                "activity": self._get_db().list_admin_activity(100)
             })
         elif path == "/api/admin/events":
             json_response(self, 200, {"events": self._get_db().list_events()})
@@ -450,6 +621,63 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             json_response(self, 200, {"club_info": self._get_db().get_club_info()})
         else:
             json_response(self, 404, {"error": "Not found."})
+
+    def _send_submissions_csv(self):
+        """Download all submissions as CSV (admin only; contents are logged nowhere)."""
+        submissions = self._get_db().get_submissions()
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(["type", "id", "name", "email", "created_at",
+                         "role", "skill_level", "subject", "message"])
+        for s in submissions:
+            details = s.get("details") or {}
+            writer.writerow([
+                s.get("type", ""),
+                s.get("id", ""),
+                s.get("name") or "",
+                s.get("email") or "",
+                s.get("created_at") or "",
+                details.get("role", ""),
+                details.get("skill_level", ""),
+                details.get("subject", ""),
+                details.get("message", ""),
+            ])
+        body = output.getvalue().encode("utf-8")
+        self._log_activity("submissions.export", "csv")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition",
+                         'attachment; filename="badminton-submissions.csv"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        add_security_headers(self)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_submission_delete(self, path):
+        """DELETE /api/admin/submissions/{memberships|messages}/{id}"""
+        if self._require_auth("DELETE") is None:
+            return
+        parts = [p for p in path.split("/") if p]
+        # ["api", "admin", "submissions", kind, id]
+        if len(parts) != 5:
+            return json_response(self, 404, {"error": "Not found."})
+        kind = parts[3]
+        try:
+            submission_id = int(parts[4])
+        except ValueError:
+            return json_response(self, 400, {"error": "Invalid submission id."})
+        db = self._get_db()
+        if kind == "memberships":
+            deleted = db.delete_membership(submission_id)
+        elif kind == "messages":
+            deleted = db.delete_message(submission_id)
+        else:
+            return json_response(self, 404, {"error": "Not found."})
+        if not deleted:
+            return json_response(self, 404, {"error": "Submission not found."})
+        self._log_activity("submission.delete", f"{kind}/{submission_id}")
+        json_response(self, 200, {"message": "Submission deleted."})
 
     # -- admin event create / update / delete -----------------------------
     def _parse_event(self, body) -> tuple[dict | None, str | None]:
@@ -478,16 +706,17 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         }, None
 
     def handle_admin_event_create(self):
-        if self._require_auth() is None:
+        if self._require_auth("POST") is None:
             return
         data, err = self._parse_event(read_json_body(self))
         if err:
             return json_response(self, 400, {"error": err})
         event_id = self._get_db().add_event(**data)
+        self._log_activity("event.create", f"events/{event_id}")
         json_response(self, 201, {"message": "Event created.", "id": event_id})
 
     def handle_admin_event_update(self, path):
-        if self._require_auth() is None:
+        if self._require_auth("PUT") is None:
             return
         try:
             event_id = int(path.rsplit("/", 1)[-1])
@@ -498,10 +727,11 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             return json_response(self, 400, {"error": err})
         if not self._get_db().update_event(event_id, **data):
             return json_response(self, 404, {"error": "Event not found."})
+        self._log_activity("event.update", f"events/{event_id}")
         json_response(self, 200, {"message": "Event updated."})
 
     def handle_admin_event_delete(self, path):
-        if self._require_auth() is None:
+        if self._require_auth("DELETE") is None:
             return
         try:
             event_id = int(path.rsplit("/", 1)[-1])
@@ -509,11 +739,12 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             return json_response(self, 400, {"error": "Invalid event id."})
         if not self._get_db().delete_event(event_id):
             return json_response(self, 404, {"error": "Event not found."})
+        self._log_activity("event.delete", f"events/{event_id}")
         json_response(self, 200, {"message": "Event deleted."})
 
     # -- admin board / club info ------------------------------------------
     def handle_admin_put(self, path):
-        if self._require_auth() is None:
+        if self._require_auth("PUT") is None:
             return
         if path == "/api/admin/board":
             body = read_json_body(self)
@@ -521,6 +752,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             if not isinstance(members, list):
                 return json_response(self, 400, {"error": "Expected a board list."})
             self._get_db().replace_board_members(members)
+            self._log_activity("board.update", "board_members")
             return json_response(self, 200, {"message": "Board updated."})
         if path == "/api/admin/club-info":
             body = read_json_body(self)
@@ -528,6 +760,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 return json_response(self, 400, {"error": "Expected club_info object."})
             self._get_db().set_club_info(data)
+            self._log_activity("club_info.update", "club_info")
             return json_response(self, 200, {"message": "Club info updated."})
         json_response(self, 404, {"error": "Not found."})
 
@@ -566,6 +799,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        add_security_headers(self)
         self.end_headers()
         self.wfile.write(data)
 
@@ -583,8 +817,16 @@ def initialize_admin(db, skip: bool) -> None:
 
     password = os.environ.get("ADMIN_PASSWORD")
     generated = False
-    if not password:
-        password = secrets.token_urlsafe(8)
+    ok, msg = validate_admin_password(password) if password else (False, "")
+    if password and not ok:
+        # Refuse weak env passwords: generate a strong one instead so the
+        # deployment is never left with a guessable administrator password.
+        print(f"Warning: ADMIN_PASSWORD rejected ({msg}). "
+              "Generating a strong password instead.", file=sys.stderr)
+        password = secrets.token_urlsafe(16)
+        generated = True
+    elif not password:
+        password = secrets.token_urlsafe(16)
         generated = True
 
     db.create_admin(ADMIN_USERNAME, password)
@@ -645,8 +887,18 @@ def reset_admin_password(db) -> None:
         print("Password cannot be empty; aborting.")
         return
 
-    db.update_admin_password(ADMIN_USERNAME, password)
+    ok, msg = validate_admin_password(password)
+    if not ok:
+        print(f"Error: {msg} Aborting.")
+        return
+
+    try:
+        db.update_admin_password(ADMIN_USERNAME, password)
+    except ValueError as exc:
+        print(f"Error: {exc} Aborting.")
+        return
     print(f"Password updated for administrator '{ADMIN_USERNAME}'.")
+    print("All existing admin sessions have been revoked.")
     print("Existing submissions, events, and board data were preserved.")
 
 

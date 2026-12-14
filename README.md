@@ -40,9 +40,12 @@ This application solves that problem by providing:
 * Database storage for memberships, messages, events, board members, and
   club information — **Supabase PostgreSQL** in production (permanent across
   restarts), SQLite locally.
-* Secure administrator authentication (hashed passwords, session tokens).
-* Basic spam protection: rate limiting, login lockout, request-size limits,
-  and a honeypot field.
+* Secure administrator authentication (hashed passwords, session tokens,
+  HttpOnly cookies with CSRF protection).
+* Basic spam protection: persistent (database-backed) rate limiting, login
+  lockout, request-size limits, and a honeypot field.
+* Privacy Policy page, form privacy notices, submission deletion, CSV
+  export, and an administrator activity log in the dashboard.
 * Optional demonstration mode that only accepts fictional test submissions.
 * Automated tests covering the database and HTTP API.
 
@@ -179,6 +182,9 @@ The tests cover:
 * Event creation and calendar display.
 * Rate limiting, login lockout, request-size limits, and spam protection.
 * Demonstration-mode behavior.
+* Security hardening: trusted-proxy client IP, password policy + session
+  revocation, security headers/CSP, cookie auth + CSRF, submission
+  deletion, CSV export, and the activity log.
 * Supabase integration (against an in-memory fake PostgREST transport: CRUD,
   duplicate handling, hashed sessions, unavailable-database errors, and
   backend selection — no network or Supabase account needed).
@@ -199,9 +205,17 @@ would lose data on every restart).
 2. Open **SQL Editor → New query**, paste the entire contents of
    [`supabase_setup.sql`](supabase_setup.sql), and click **Run**.
    This creates `memberships`, `messages`, `events`, `board_members`,
-   `club_info`, `admins`, and `sessions` with constraints, indexes, and
-   Row Level Security enabled. Re-running it is safe (idempotent).
-3. Verify in **Table Editor** that all seven tables exist.
+   `club_info`, `admins`, `sessions`, `rate_limit_hits`, `login_attempts`,
+   and `admin_activity_log` with constraints, indexes, and Row Level
+   Security enabled. Re-running it is safe (idempotent).
+3. Verify in **Table Editor** that all ten tables exist.
+
+> **Upgrading an existing project?** Run
+> [`supabase_migration_security.sql`](supabase_migration_security.sql)
+> **before** deploying the version of the code that uses the new tables.
+> The migration is idempotent and does not alter existing rows. Deploying
+> the new code first would make form/login endpoints return 503 until the
+> migration has been applied (by design — no silent fallback).
 
 **Security model:** RLS is enabled on every table with **no** permissive
 policies, and table privileges are revoked from the `anon`/`authenticated`
@@ -271,19 +285,35 @@ any secret.
 
 * The server is a **classroom demonstration server**, not a production-ready
   internet server. It does not provide TLS (Render adds HTTPS in front of it)
-  or hardened request handling.
-* Rate limiting and login lockout are lightweight, **in-memory** protections:
-  they reset when the process restarts and are shared across all clients
-  behind a reverse proxy that does not forward `X-Forwarded-For`.
+  or hardened request handling. Replacing `http.server` with a production
+  WSGI server (e.g. gunicorn) would require adding a third-party dependency
+  and refactoring the handler into a WSGI app — deliberately not done, to
+  preserve this project's standard-library-only constraint.
+* Rate limiting and login lockout counters are stored in the database, so
+  they survive restarts, but they are still coarse per-IP controls (the
+  trusted client IP is the **last** `X-Forwarded-For` hop appended by
+  Render's proxy).
 * The SQLite database is a single local file used only for development;
   production uses Supabase. Neither supports concurrent multi-server
   deployment, and replacing the whole executive board via Supabase REST is
   not transactional across requests.
-* Session tokens are stored client-side in `sessionStorage` and passed as
-  Bearer tokens; this is suitable for a local demo but a production system
-  would use secure, HttpOnly cookies.
+* The dashboard authenticates with an HttpOnly, SameSite=Lax session cookie
+  (CSRF-protected via a required custom header on mutations). Bearer-token
+  auth remains enabled for API clients/tests; a production system would
+  typically drop the Bearer path and use cookie-only sessions.
 * The executive board and club-info editing are exposed through the API and
   database but are not yet wired to an editor in the public dashboard.
+
+## Privacy
+
+The site's [Privacy Policy](privacy.html) (linked in the footer) explains
+what the membership/contact forms collect, why, who can access it
+(authorized officers only), retention (contact messages deleted once
+resolved and within 12 months; memberships kept while active plus the
+following semester — **proposed terms for club approval**), and how to
+request correction or deletion via `uwobc@outlook.com`. Short privacy
+notices appear under both forms. Future presidents: see
+[HANDOVER.md](HANDOVER.md) before disabling `DEMO_MODE`.
 
 ## Security Notes
 
@@ -292,10 +322,19 @@ any secret.
   source (`*.py`) all return `404 Not Found`.
 * Only files with known web-asset extensions (`.html`, `.css`, `.js`, and
   image/font formats) are served as static content.
-* Admin passwords are never hardcoded; they are salted PBKDF2 hashes, and
-  session tokens are random, expiring values validated on every request.
-* Public form endpoints are rate limited (5 requests per minute per client),
-  and repeated failed logins trigger a temporary lockout.
+* Admin passwords are never hardcoded; they are salted PBKDF2 hashes
+  (minimum 12 characters), and session tokens are random, expiring values
+  validated on every request. Changing the password revokes all sessions.
+* Public form endpoints are rate limited (5 requests per minute per client;
+  counters persist in the database), and repeated failed logins trigger a
+  temporary, database-backed lockout.
+* Every response carries security headers (`Content-Security-Policy` —
+  same-origin scripts/styles with inline allowances for this single-file
+  site, Google Fonts, and the avatar fallback host; `X-Content-Type-Options`,
+  `X-Frame-Options: DENY`, `Referrer-Policy`).
+* The dashboard can delete individual submissions (with confirmation),
+  export all submissions as CSV, and records administrator actions in an
+  activity log that never contains submission contents.
 * Request bodies larger than 64 KB are rejected, a hidden honeypot field
   silently drops bot submissions, and contact messages containing URLs are
   rejected as spam.
@@ -312,12 +351,15 @@ badminton-club-website/
 ├── app.py            # HTTP server, API routing, admin initialization
 ├── database.py       # SQLite database (local/tests), validation, auth
 ├── supabase_db.py    # Supabase/PostgREST database (production)
-├── supabase_setup.sql# Supabase schema, indexes, RLS setup
+├── supabase_setup.sql# Supabase schema, indexes, RLS setup (fresh installs)
+├── supabase_migration_security.sql # incremental migration (existing installs)
 ├── security.py       # rate limiting, login lockout, spam heuristics
 ├── test_app.py       # automated tests (unittest)
 ├── index.html        # public homepage
+├── privacy.html      # privacy policy
 ├── events.html       # events calendar
 ├── submissions.html  # administrator dashboard
+├── HANDOVER.md       # leadership handover & operations guide
 ├── requirements.txt  # empty (standard library only)
 ├── runtime.txt       # pinned Python version for Render
 ├── render.yaml       # Render Blueprint (deployment config)

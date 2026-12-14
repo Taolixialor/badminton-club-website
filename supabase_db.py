@@ -44,11 +44,12 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from database import (DB_FILENAME, SESSION_LIFETIME_HOURS, Database,
                       DatabaseUnavailableError, hash_password,
-                      new_session_token, utcnow_iso, verify_password)
+                      new_session_token, utcnow_iso, validate_admin_password,
+                      verify_password)
 
 # Rows fetched per PostgREST page (Range pagination).
 PAGE_SIZE = 1000
@@ -198,10 +199,13 @@ class SupabaseDatabase:
             start += PAGE_SIZE
         return rows
 
-    def _count(self, table) -> int:
-        """Return the exact row count of *table* via Content-Range."""
+    def _count(self, table, filters=None) -> int:
+        """Return the exact row count of *table* (optionally filtered)."""
+        params = {"select": "id", "limit": "0"}
+        if filters:
+            params.update(filters)
         _data, headers = self._request_full(
-            "GET", table, params={"select": "id", "limit": "0"},
+            "GET", table, params=params,
             prefer="count=exact",
         )
         content_range = None
@@ -284,6 +288,7 @@ class SupabaseDatabase:
     def get_submissions(self) -> list[dict]:
         memberships = [
             {
+                "id": r.get("id"),
                 "type": "Membership Sign-Up",
                 "name": r.get("name"),
                 "email": r.get("email"),
@@ -295,12 +300,13 @@ class SupabaseDatabase:
             }
             for r in self._fetch_all(
                 "memberships",
-                select="name,email,role,skill_level,created_at",
+                select="id,name,email,role,skill_level,created_at",
                 order="created_at.desc",
             )
         ]
         messages = [
             {
+                "id": r.get("id"),
                 "type": "Contact Message",
                 "name": r.get("name"),
                 "email": r.get("email"),
@@ -312,7 +318,7 @@ class SupabaseDatabase:
             }
             for r in self._fetch_all(
                 "messages",
-                select="name,email,subject,message,created_at",
+                select="id,name,email,subject,message,created_at",
                 order="created_at.desc",
             )
         ]
@@ -324,6 +330,23 @@ class SupabaseDatabase:
         m = self._count("memberships")
         c = self._count("messages")
         return {"memberships": m, "messages": c, "total": m + c}
+
+    # -- submission deletion (admin only; enforced by the HTTP layer) -------
+    def delete_membership(self, membership_id) -> bool:
+        rows = self._request(
+            "DELETE", "memberships",
+            params={"id": f"eq.{int(membership_id)}"},
+            prefer="return=representation",
+        )
+        return bool(rows)
+
+    def delete_message(self, message_id) -> bool:
+        rows = self._request(
+            "DELETE", "messages",
+            params={"id": f"eq.{int(message_id)}"},
+            prefer="return=representation",
+        )
+        return bool(rows)
 
     # -- events ------------------------------------------------------------
     @staticmethod
@@ -458,7 +481,21 @@ class SupabaseDatabase:
         )
         return rows[0] if rows else None
 
+    def get_admin_by_id(self, admin_id) -> dict | None:
+        rows = self._request(
+            "GET", "admins",
+            params={
+                "select": "id,username,password_hash,salt",
+                "id": f"eq.{int(admin_id)}",
+                "limit": "1",
+            },
+        )
+        return rows[0] if rows else None
+
     def create_admin(self, username: str, password: str) -> int:
+        ok, msg = validate_admin_password(password)
+        if not ok:
+            raise ValueError(msg)
         salt, pwd_hash = hash_password(password)
         payload = {
             "username": username,
@@ -477,6 +514,13 @@ class SupabaseDatabase:
         return int(rows[0]["id"])
 
     def update_admin_password(self, username: str, password: str) -> bool:
+        """Change an admin password and revoke all of their existing sessions."""
+        ok, msg = validate_admin_password(password)
+        if not ok:
+            raise ValueError(msg)
+        admin = self.get_admin(username)
+        if admin is None:
+            return False
         salt, pwd_hash = hash_password(password)
         rows = self._request(
             "PATCH", "admins",
@@ -484,7 +528,15 @@ class SupabaseDatabase:
             payload={"password_hash": pwd_hash, "salt": salt},
             prefer="return=representation",
         )
-        return bool(rows)
+        if not rows:
+            return False
+        # Revoke every existing session for this admin (e.g. after a reset).
+        self._request(
+            "DELETE", "sessions",
+            params={"admin_id": f"eq.{int(admin['id'])}"},
+            prefer="return=minimal",
+        )
+        return True
 
     def authenticate(self, username: str, password: str) -> dict | None:
         """Return the admin row if credentials are valid, else None."""
@@ -501,7 +553,6 @@ class SupabaseDatabase:
     # client once, at creation time.
     def create_session(self, admin_id: int) -> str:
         token = new_session_token()
-        from datetime import timedelta
         expires = (datetime.now(timezone.utc)
                    + timedelta(hours=SESSION_LIFETIME_HOURS)).isoformat()
         self._request(
@@ -559,6 +610,101 @@ class SupabaseDatabase:
             params={"expires_at": f"lt.{now}"},
             prefer="return=minimal",
         )
+
+    # -- persistent rate limiting & login-attempt tracking -----------------
+    # Counters live in Supabase (not process memory), so limits and lockouts
+    # survive application/server restarts.
+    @staticmethod
+    def _cutoff_iso(window_seconds: float) -> str:
+        return (datetime.now(timezone.utc)
+                - timedelta(seconds=window_seconds)).isoformat()
+
+    def rate_limit_allow(self, key: str, max_requests: int,
+                         window_seconds: float) -> bool:
+        """Record a hit for *key*; return False if the limit is exceeded."""
+        cutoff = self._cutoff_iso(window_seconds)
+        self._request(
+            "DELETE", "rate_limit_hits",
+            params={"hit_at": f"lte.{cutoff}"},
+            prefer="return=minimal",
+        )
+        count = self._count("rate_limit_hits", filters={
+            "limiter_key": f"eq.{key}",
+            "hit_at": f"gt.{cutoff}",
+        })
+        if count >= max_requests:
+            return False
+        self._request(
+            "POST", "rate_limit_hits",
+            payload={"limiter_key": key, "hit_at": utcnow_iso()},
+            prefer="return=minimal",
+        )
+        return True
+
+    def record_login_failure(self, key: str) -> None:
+        self._request(
+            "POST", "login_attempts",
+            payload={"limiter_key": key, "attempted_at": utcnow_iso()},
+            prefer="return=minimal",
+        )
+
+    def login_is_locked(self, key: str, max_attempts: int,
+                        lockout_seconds: float) -> bool:
+        cutoff = self._cutoff_iso(lockout_seconds)
+        self._request(
+            "DELETE", "login_attempts",
+            params={"attempted_at": f"lte.{cutoff}"},
+            prefer="return=minimal",
+        )
+        count = self._count("login_attempts", filters={
+            "limiter_key": f"eq.{key}",
+            "attempted_at": f"gt.{cutoff}",
+        })
+        return count >= max_attempts
+
+    def reset_login_failures(self, key: str) -> None:
+        self._request(
+            "DELETE", "login_attempts",
+            params={"limiter_key": f"eq.{key}"},
+            prefer="return=minimal",
+        )
+
+    def clear_rate_limits(self) -> None:
+        """Remove all rate-limit hits (used by tests)."""
+        self._request(
+            "DELETE", "rate_limit_hits",
+            params={"id": "gte.1"}, prefer="return=minimal",
+        )
+
+    def clear_login_failures(self) -> None:
+        """Remove all recorded login failures (used by tests)."""
+        self._request(
+            "DELETE", "login_attempts",
+            params={"id": "gte.1"}, prefer="return=minimal",
+        )
+
+    # -- admin activity log --------------------------------------------------
+    def log_admin_activity(self, admin_username: str, action: str,
+                           target: str = "") -> None:
+        """Record an admin action (never includes submission contents)."""
+        self._request(
+            "POST", "admin_activity_log",
+            payload={
+                "admin_username": admin_username,
+                "action": action,
+                "target": target or "",
+                "created_at": utcnow_iso(),
+            },
+            prefer="return=minimal",
+        )
+
+    def list_admin_activity(self, limit: int = 100) -> list[dict]:
+        rows = self._fetch_all(
+            "admin_activity_log",
+            select="id,admin_username,action,target,created_at",
+            order="created_at.desc",
+        )
+        return rows[:int(limit)]
 
 
 # ---------------------------------------------------------------------------

@@ -143,10 +143,15 @@
   <div class="tabs">
     <button class="tab active" data-tab="submissions">Submissions</button>
     <button class="tab" data-tab="events">Events</button>
+    <button class="tab" data-tab="activity">Activity</button>
   </div>
 
   <!-- Submissions tab -->
   <div class="tab-panel active" id="panel-submissions">
+    <div style="margin-bottom:18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <button class="btn-primary" id="exportBtn">Export CSV</button>
+      <span style="color:#5b6470;font-size:0.9rem;">Download all registrations and messages (includes personal information — store securely).</span>
+    </div>
     <div class="stats-row" id="statsRow"></div>
     <div id="submissionsContainer"></div>
   </div>
@@ -174,25 +179,31 @@
     </div>
     <div id="eventsContainer"></div>
   </div>
+
+  <!-- Activity tab -->
+  <div class="tab-panel" id="panel-activity">
+    <p style="color:#5b6470;margin-bottom:16px;font-size:0.92rem;">Recent administrator actions (logins, edits, deletions, exports). Submission contents are never logged.</p>
+    <div id="activityContainer"></div>
+  </div>
 </main>
 
 <script>
-  // Session token (stored in sessionStorage so it clears when the tab closes).
-  const TOKEN_KEY = 'badminton_admin_session';
+  // Authentication uses an HttpOnly session cookie set by the server at
+  // login. The token is never stored in JavaScript-accessible storage.
   let editingEventId = null;
 
   function $(id) { return document.getElementById(id); }
 
-  function getToken() { return sessionStorage.getItem(TOKEN_KEY); }
-  function setToken(t) { sessionStorage.setItem(TOKEN_KEY, t); }
-  function clearToken() { sessionStorage.removeItem(TOKEN_KEY); }
-
-  async function api(method, path, payload, token) {
-    const headers = { 'Content-Type': 'application/json' };
-    if (token) headers['Authorization'] = 'Bearer ' + token;
+  async function api(method, path, payload) {
+    const headers = {
+      'Content-Type': 'application/json',
+      // Custom header required for cookie-authenticated mutations (CSRF guard).
+      'X-Requested-With': 'XMLHttpRequest'
+    };
     const res = await fetch(path, {
       method: method,
       headers: headers,
+      credentials: 'same-origin',
       body: payload ? JSON.stringify(payload) : undefined
     });
     let data = {};
@@ -212,7 +223,7 @@
     if (!username || !password) { err.textContent = 'Enter a username and password.'; return; }
     const { ok, data } = await api('POST', '/api/admin/login', { username, password });
     if (ok) {
-      setToken(data.token);
+      // Server set the HttpOnly session cookie; nothing to store client-side.
       hideLogin();
       await refreshAll();
     } else {
@@ -221,20 +232,18 @@
   }
 
   async function handleLogout() {
-    const token = getToken();
-    if (token) { await api('POST', '/api/admin/logout', {}, token); }
-    clearToken();
+    await api('POST', '/api/admin/logout', {});
     showLogin();
   }
 
   // --- Submissions ---
   async function loadSubmissions() {
-    const token = getToken();
-    const { ok, status, data } = await api('GET', '/api/admin/submissions', null, token);
+    const { ok, status, data } = await api('GET', '/api/admin/submissions');
     if (!ok) {
       if (status === 401) { showLogin(); }
       return;
     }
+    hideLogin();
     const subs = data.submissions || [];
     const totals = data.totals || { memberships: 0, messages: 0, total: 0 };
     $('statsRow').innerHTML = `
@@ -248,12 +257,14 @@
       return;
     }
     container.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Type</th><th>Name</th><th>Email</th><th>Date &amp; Time</th><th>Details</th></tr></thead>
+      <thead><tr><th>Type</th><th>Name</th><th>Email</th><th>Date &amp; Time</th><th>Details</th><th>Action</th></tr></thead>
       <tbody>
         ${subs.map(s => {
           const isMembership = s.type === 'Membership Sign-Up';
           const badge = isMembership ? 'type-membership' : 'type-contact';
           const label = isMembership ? 'Membership' : 'Contact';
+          const kind = isMembership ? 'memberships' : 'messages';
+          const numericId = Number(s.id);
           let details = '';
           if (isMembership) {
             details = `<strong>Role:</strong> ${escapeHtml(s.details.role)}<br><strong>Skill:</strong> ${escapeHtml(s.details.skill_level)}`;
@@ -266,16 +277,73 @@
             <td>${escapeHtml(s.email)}</td>
             <td>${new Date(s.created_at).toLocaleString()}</td>
             <td>${details}</td>
+            <td>${Number.isFinite(numericId) ? `<button class="btn-danger" onclick="deleteSubmission('${kind}', ${numericId})">Delete</button>` : ''}</td>
           </tr>`;
         }).join('')}
       </tbody>
     </table></div>`;
   }
 
+  window.deleteSubmission = async function(kind, id) {
+    if (!confirm('Delete this submission permanently? This cannot be undone.')) return;
+    const res = await api('DELETE', '/api/admin/submissions/' + kind + '/' + id);
+    if (res.ok) {
+      await refreshAll();
+    } else {
+      alert(res.data.error || 'Failed to delete submission.');
+    }
+  };
+
+  async function exportSubmissions() {
+    const res = await fetch('/api/admin/export/submissions.csv', {
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    });
+    if (!res.ok) {
+      alert('Export failed. Please sign in again and try again.');
+      if (res.status === 401) showLogin();
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'badminton-submissions.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // --- Activity ---
+  async function loadActivity() {
+    const { ok, status, data } = await api('GET', '/api/admin/activity');
+    if (!ok) {
+      if (status === 401) { showLogin(); }
+      return;
+    }
+    const items = data.activity || [];
+    const container = $('activityContainer');
+    if (!items.length) {
+      container.innerHTML = '<div class="empty-state"><h3>No recorded activity yet</h3><p>Admin logins, edits, deletions, and exports will appear here.</p></div>';
+      return;
+    }
+    container.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th>Date &amp; Time</th><th>Admin</th><th>Action</th><th>Target</th></tr></thead>
+      <tbody>
+        ${items.map(a => `<tr>
+          <td>${new Date(a.created_at).toLocaleString()}</td>
+          <td>${escapeHtml(a.admin_username)}</td>
+          <td>${escapeHtml(a.action)}</td>
+          <td>${escapeHtml(a.target || '—')}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table></div>`;
+  }
+
   // --- Events ---
   async function loadEvents() {
-    const token = getToken();
-    const { ok, status, data } = await api('GET', '/api/admin/events', null, token);
+    const { ok, status, data } = await api('GET', '/api/admin/events');
     if (!ok) {
       if (status === 401) { showLogin(); }
       return;
@@ -313,7 +381,6 @@
   }
 
   async function saveEvent() {
-    const token = getToken();
     const payload = {
       name: $('evName').value,
       event_date: $('evDate').value,
@@ -330,9 +397,9 @@
     }
     let res;
     if (editingEventId) {
-      res = await api('PUT', '/api/admin/events/' + editingEventId, payload, token);
+      res = await api('PUT', '/api/admin/events/' + editingEventId, payload);
     } else {
-      res = await api('POST', '/api/admin/events', payload, token);
+      res = await api('POST', '/api/admin/events', payload);
     }
     if (res.ok) {
       msg.className = 'form-msg ok'; msg.textContent = 'Event saved.';
@@ -344,8 +411,7 @@
   }
 
   window.editEvent = async function(id) {
-    const token = getToken();
-    const { ok, data } = await api('GET', '/api/admin/events', null, token);
+    const { ok, data } = await api('GET', '/api/admin/events');
     if (!ok) return;
     const ev = (data.events || []).find(e => e.id === id);
     if (!ev) return;
@@ -364,14 +430,14 @@
 
   window.deleteEvent = async function(id) {
     if (!confirm('Delete this event?')) return;
-    const token = getToken();
-    const res = await api('DELETE', '/api/admin/events/' + id, null, token);
+    const res = await api('DELETE', '/api/admin/events/' + id);
     if (res.ok) { await loadEvents(); }
   };
 
   async function refreshAll() {
     await loadSubmissions();
     await loadEvents();
+    await loadActivity();
   }
 
   function escapeHtml(str) {
@@ -400,14 +466,12 @@
   });
   $('cancelEventBtn').addEventListener('click', resetEventForm);
   $('saveEventBtn').addEventListener('click', saveEvent);
+  $('exportBtn').addEventListener('click', exportSubmissions);
 
-  // On load: require a valid session.
+  // On load: the HttpOnly session cookie (if any) authenticates the request.
   (async function init() {
-    const token = getToken();
-    if (token) {
-      const { ok } = await api('GET', '/api/admin/submissions', null, token);
-      if (ok) { hideLogin(); await refreshAll(); return; }
-    }
+    const { ok } = await api('GET', '/api/admin/submissions');
+    if (ok) { hideLogin(); await refreshAll(); return; }
     showLogin();
   })();
 </script>

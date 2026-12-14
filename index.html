@@ -319,6 +319,8 @@
   }
   .submit-btn:hover { background: var(--primary-dark); }
   .form-msg { margin-top: 18px; font-size: 0.98rem; font-weight: 700; min-height: 26px; }
+  .privacy-notice { margin-top: 14px; font-size: 0.85rem; line-height: 1.6; color: #5b6470; }
+  .privacy-notice a { color: #946200; text-decoration: underline; }
 
   footer { background: #EAF7FC; color: #292929; padding: 70px 5% 40px; }
   .footer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 40px; margin-bottom: 40px; align-items: start; }
@@ -554,6 +556,7 @@
         </div>
         <button type="submit" class="submit-btn">Join for Free</button>
       </form>
+      <p class="privacy-notice">We use your name and email only to manage club membership. Only authorized club officers can view registrations. See our <a href="privacy.html">Privacy Policy</a> for details, retention, and how to request correction or deletion.</p>
       <div class="form-msg" id="membershipMsg"></div>
     </div>
     <div class="form-card">
@@ -623,6 +626,7 @@
         </div>
         <button type="submit" class="submit-btn">Send Message</button>
       </form>
+      <p class="privacy-notice">We use your name, email address, and message only to respond to your inquiry. Only authorized club officers can view messages. See our <a href="privacy.html">Privacy Policy</a> for details, retention, and how to request correction or deletion.</p>
       <div class="form-msg" id="contactMsg"></div>
     </div>
     <div class="club-details">
@@ -678,6 +682,7 @@
       <li><a href="events.html" id="disp-footerLink4">Events</a></li>
       <li><a href="#membership" id="disp-footerLink5">Join the Club</a></li>
       <li><a href="#contact" id="disp-footerLink6">Contact</a></li>
+      <li><a href="privacy.html">Privacy Policy</a></li>
     </div>
   </div>
   <div class="container copyright">
@@ -851,29 +856,69 @@ function render() {
   const boardGrid = $('boardGrid');
   if (boardGrid) {
     boardGrid.innerHTML = '';
-    const presidentCard = `
-      <div class="board-card president">
-        <div style="position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);">
-          <img src="${data.presPhoto || 'Taolixia.png'}" class="board-photo-wrap" alt="${data.presName}" onerror="this.src='https://ui-avatars.com/api/?name='+encodeURIComponent('${data.presName}')+'&background=F2B705&color=292929&size=256';this.style.objectFit='cover';">
-        </div>
-        <div style="font-size:0.95rem;color:var(--accent-dark);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px">Club President</div>
-        <h4 style="font-size:1.4rem;margin-bottom:7px">${data.presName}</h4>
-        <div style="font-size:0.95rem;color:var(--gray);margin-bottom:4px">${data.presEmail}</div>
-        <p style="margin-top:18px;font-size:0.9rem;color:var(--gray);max-width:280px;line-height:1.7">${data.presBio}</p>
-      </div>`;
-    boardGrid.insertAdjacentHTML('beforeend', presidentCard);
+    // Cards are built with DOM APIs (textContent / src properties) so member
+    // names, emails, and bios can never be interpreted as HTML.
+    function makeBoardCard({ name, roleLabel, email, bio, photo, isPresident, fallbackBg }) {
+      const card = document.createElement('div');
+      card.className = 'board-card' + (isPresident ? ' president' : '');
+
+      const wrap = document.createElement('div');
+      wrap.setAttribute('style', 'position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);');
+      const img = document.createElement('img');
+      img.src = photo || '';
+      img.className = 'board-photo-wrap';
+      img.alt = name || '';
+      img.addEventListener('error', function onErr() {
+        img.removeEventListener('error', onErr);
+        img.src = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(name || '') +
+          '&background=' + fallbackBg + '&color=292929&size=256';
+        img.style.objectFit = 'cover';
+      });
+      wrap.appendChild(img);
+      card.appendChild(wrap);
+
+      const roleEl = document.createElement('div');
+      roleEl.setAttribute('style', 'font-size:0.95rem;color:var(--accent-dark);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px');
+      roleEl.textContent = roleLabel || '';
+      card.appendChild(roleEl);
+
+      const nameEl = document.createElement('h4');
+      nameEl.setAttribute('style', 'font-size:' + (isPresident ? '1.4rem' : '1.35rem') + ';margin-bottom:7px');
+      nameEl.textContent = name || '';
+      card.appendChild(nameEl);
+
+      const emailEl = document.createElement('div');
+      emailEl.setAttribute('style', 'font-size:0.95rem;color:var(--gray);margin-bottom:4px');
+      emailEl.textContent = email || '';
+      card.appendChild(emailEl);
+
+      const bioEl = document.createElement('p');
+      bioEl.setAttribute('style', 'margin-top:18px;font-size:0.9rem;color:var(--gray);max-width:280px;line-height:1.7');
+      bioEl.textContent = bio || '';
+      card.appendChild(bioEl);
+
+      return card;
+    }
+
+    boardGrid.appendChild(makeBoardCard({
+      name: data.presName,
+      roleLabel: 'Club President',
+      email: data.presEmail,
+      bio: data.presBio,
+      photo: data.presPhoto || 'Taolixia.png',
+      isPresident: true,
+      fallbackBg: 'F2B705',
+    }));
     data.boardMembers.forEach(m => {
-      const card = `
-        <div class="board-card">
-          <div style="position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);">
-            <img src="${m.photo || 'taolixia.png'}" class="board-photo-wrap" alt="${m.name}" onerror="this.src='https://ui-avatars.com/api/?name='+encodeURIComponent('${m.name}')+'&background=65C4ED&color=292929&size=256';this.style.objectFit='cover';">
-          </div>
-          <div style="font-size:0.95rem;color:var(--accent-dark);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:16px">${m.role}</div>
-          <h4 style="font-size:1.35rem;margin-bottom:7px">${m.name}</h4>
-          <div style="font-size:0.95rem;color:var(--gray);margin-bottom:4px">${m.email}</div>
-          <p style="margin-top:18px;font-size:0.9rem;color:var(--gray);max-width:280px;line-height:1.7">${m.bio || ''}</p>
-        </div>`;
-      boardGrid.insertAdjacentHTML('beforeend', card);
+      boardGrid.appendChild(makeBoardCard({
+        name: m.name,
+        roleLabel: m.role,
+        email: m.email,
+        bio: m.bio || '',
+        photo: m.photo || 'taolixia.png',
+        isPresident: false,
+        fallbackBg: '65C4ED',
+      }));
     });
   }
 

@@ -96,6 +96,21 @@ def new_session_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+# Minimum administrator password length (characters). Enforced whenever an
+# admin password is created or changed, in both database backends.
+MIN_ADMIN_PASSWORD_LENGTH = 12
+
+
+def validate_admin_password(password) -> tuple[bool, str]:
+    """Validate an administrator password. Returns (ok, message)."""
+    if password is None or not str(password):
+        return False, "Administrator password is required."
+    if len(str(password)) < MIN_ADMIN_PASSWORD_LENGTH:
+        return False, (f"Administrator password must be at least "
+                       f"{MIN_ADMIN_PASSWORD_LENGTH} characters long.")
+    return True, ""
+
+
 def utcnow_iso() -> str:
     """Return the current UTC timestamp as an ISO-8601 string."""
     return datetime.now(timezone.utc).isoformat()
@@ -221,6 +236,30 @@ class Database:
                 expires_at TEXT NOT NULL,
                 FOREIGN KEY (admin_id) REFERENCES admins(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS rate_limit_hits (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                limiter_key TEXT NOT NULL,
+                hit_at      TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS rate_limit_hits_key_time_idx
+                ON rate_limit_hits (limiter_key, hit_at);
+
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                limiter_key TEXT NOT NULL,
+                attempted_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS login_attempts_key_time_idx
+                ON login_attempts (limiter_key, attempted_at);
+
+            CREATE TABLE IF NOT EXISTS admin_activity_log (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_username TEXT NOT NULL,
+                action        TEXT NOT NULL,
+                target        TEXT,
+                created_at    TEXT NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -268,6 +307,7 @@ class Database:
         """Return all memberships and messages, newest first."""
         memberships = [
             {
+                "id": r["id"],
                 "type": "Membership Sign-Up",
                 "name": r["name"],
                 "email": r["email"],
@@ -278,12 +318,13 @@ class Database:
                 },
             }
             for r in self.conn.execute(
-                "SELECT name, email, role, skill_level, created_at "
+                "SELECT id, name, email, role, skill_level, created_at "
                 "FROM memberships ORDER BY created_at DESC"
             )
         ]
         messages = [
             {
+                "id": r["id"],
                 "type": "Contact Message",
                 "name": r["name"],
                 "email": r["email"],
@@ -294,7 +335,7 @@ class Database:
                 },
             }
             for r in self.conn.execute(
-                "SELECT name, email, subject, message, created_at "
+                "SELECT id, name, email, subject, message, created_at "
                 "FROM messages ORDER BY created_at DESC"
             )
         ]
@@ -307,6 +348,21 @@ class Database:
         m = self.conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0]
         c = self.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         return {"memberships": m, "messages": c, "total": m + c}
+
+    # -- submission deletion (admin only; enforced by the HTTP layer) -------
+    def delete_membership(self, membership_id) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM memberships WHERE id = ?", (int(membership_id),)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def delete_message(self, message_id) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM messages WHERE id = ?", (int(message_id),)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
 
     # -- events ------------------------------------------------------------
     def list_events(self) -> list[dict]:
@@ -390,7 +446,16 @@ class Database:
             (username,),
         ).fetchone()
 
+    def get_admin_by_id(self, admin_id):
+        return self.conn.execute(
+            "SELECT id, username, password_hash, salt FROM admins WHERE id = ?",
+            (int(admin_id),),
+        ).fetchone()
+
     def create_admin(self, username: str, password: str) -> int:
+        ok, msg = validate_admin_password(password)
+        if not ok:
+            raise ValueError(msg)
         salt, pwd_hash = hash_password(password)
         cur = self.conn.execute(
             "INSERT INTO admins (username, password_hash, salt, created_at) "
@@ -401,13 +466,26 @@ class Database:
         return cur.lastrowid
 
     def update_admin_password(self, username: str, password: str) -> bool:
+        """Change an admin password and revoke all of their existing sessions."""
+        ok, msg = validate_admin_password(password)
+        if not ok:
+            raise ValueError(msg)
         salt, pwd_hash = hash_password(password)
         cur = self.conn.execute(
             "UPDATE admins SET password_hash = ?, salt = ? WHERE username = ?",
             (pwd_hash, salt, username),
         )
+        if cur.rowcount <= 0:
+            self.conn.commit()
+            return False
+        # Revoke every existing session for this admin (e.g. after a reset).
+        self.conn.execute(
+            "DELETE FROM sessions WHERE admin_id = "
+            "(SELECT id FROM admins WHERE username = ?)",
+            (username,),
+        )
         self.conn.commit()
-        return cur.rowcount > 0
+        return True
 
     def authenticate(self, username: str, password: str) -> sqlite3.Row | None:
         """Return the admin row if credentials are valid, else None."""
@@ -457,6 +535,89 @@ class Database:
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
         self.conn.commit()
+
+    # -- persistent rate limiting & login-attempt tracking -----------------
+    # Counters live in the database (not process memory), so limits and
+    # lockouts survive application restarts. Timestamps are ISO-8601 UTC,
+    # which sorts lexicographically.
+    @staticmethod
+    def _cutoff_iso(window_seconds: float) -> str:
+        return (datetime.now(timezone.utc)
+                - timedelta(seconds=window_seconds)).isoformat()
+
+    def rate_limit_allow(self, key: str, max_requests: int,
+                         window_seconds: float) -> bool:
+        """Record a hit for *key*; return False if the limit is exceeded."""
+        cutoff = self._cutoff_iso(window_seconds)
+        self.conn.execute("DELETE FROM rate_limit_hits WHERE hit_at <= ?", (cutoff,))
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM rate_limit_hits "
+            "WHERE limiter_key = ? AND hit_at > ?",
+            (key, cutoff),
+        ).fetchone()[0]
+        if count >= max_requests:
+            self.conn.commit()
+            return False
+        self.conn.execute(
+            "INSERT INTO rate_limit_hits (limiter_key, hit_at) VALUES (?, ?)",
+            (key, utcnow_iso()),
+        )
+        self.conn.commit()
+        return True
+
+    def record_login_failure(self, key: str) -> None:
+        self.conn.execute(
+            "INSERT INTO login_attempts (limiter_key, attempted_at) VALUES (?, ?)",
+            (key, utcnow_iso()),
+        )
+        self.conn.commit()
+
+    def login_is_locked(self, key: str, max_attempts: int,
+                        lockout_seconds: float) -> bool:
+        cutoff = self._cutoff_iso(lockout_seconds)
+        self.conn.execute(
+            "DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
+        count = self.conn.execute(
+            "SELECT COUNT(*) FROM login_attempts "
+            "WHERE limiter_key = ? AND attempted_at > ?",
+            (key, cutoff),
+        ).fetchone()[0]
+        self.conn.commit()
+        return count >= max_attempts
+
+    def reset_login_failures(self, key: str) -> None:
+        self.conn.execute(
+            "DELETE FROM login_attempts WHERE limiter_key = ?", (key,))
+        self.conn.commit()
+
+    def clear_rate_limits(self) -> None:
+        """Remove all rate-limit hits (used by tests)."""
+        self.conn.execute("DELETE FROM rate_limit_hits")
+        self.conn.commit()
+
+    def clear_login_failures(self) -> None:
+        """Remove all recorded login failures (used by tests)."""
+        self.conn.execute("DELETE FROM login_attempts")
+        self.conn.commit()
+
+    # -- admin activity log --------------------------------------------------
+    def log_admin_activity(self, admin_username: str, action: str,
+                           target: str = "") -> None:
+        """Record an admin action (never includes submission contents)."""
+        self.conn.execute(
+            "INSERT INTO admin_activity_log (admin_username, action, target, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (admin_username, action, target or "", utcnow_iso()),
+        )
+        self.conn.commit()
+
+    def list_admin_activity(self, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT id, admin_username, action, target, created_at "
+            "FROM admin_activity_log ORDER BY created_at DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 # ---------------------------------------------------------------------------

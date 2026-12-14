@@ -16,6 +16,7 @@ Run with:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
@@ -27,10 +28,11 @@ import urllib.request
 
 from app import BadmintonHandler, create_server
 from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, Database,
-                      hash_password, seed_database, validate_choice,
-                      validate_email, validate_event_date, validate_name,
-                      verify_password)
+                      DatabaseUnavailableError, hash_password, seed_database,
+                      validate_choice, validate_email, validate_event_date,
+                      validate_name, verify_password)
 from security import LoginGuard, RateLimiter, message_looks_like_spam
+from supabase_db import (SupabaseDatabase, SupabaseError, create_database)
 
 
 # ---------------------------------------------------------------------------
@@ -557,6 +559,433 @@ class DemoModeTests(unittest.TestCase):
             "mRole": "UWO Student", "mLevel": "Beginner", "test_submission": "yes",
         })
         self.assertEqual(status, 201)
+
+
+# ---------------------------------------------------------------------------
+# Fake PostgREST transport for Supabase tests (no network required)
+# ---------------------------------------------------------------------------
+
+class _FakeResponse:
+    def __init__(self, status, body: bytes, headers=None):
+        self.status = status
+        self._body = body
+        self.headers = headers or {}
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class FakePostgrest:
+    """In-memory stand-in for the Supabase PostgREST API.
+
+    Implements the subset of PostgREST the client uses: filtering
+    (eq/lt/gt/gte/lte), ordering, projection, Range pagination, exact
+    counts, inserts (incl. upsert), patches, and deletes -- plus unique
+    violation (23505) behaviour for membership emails and admin usernames.
+    Set ``fail = True`` to simulate an unreachable database.
+    """
+
+    TABLES = ("memberships", "messages", "events", "board_members",
+              "club_info", "admins", "sessions")
+
+    def __init__(self, expected_key="test-secret"):
+        self.expected_key = expected_key
+        self.tables = {name: [] for name in self.TABLES}
+        self.counters = {name: 0 for name in self.TABLES}
+        self.fail = False
+
+    # -- helpers -----------------------------------------------------------
+    @staticmethod
+    def _http_error(url, status, code, message):
+        payload = json.dumps({"code": code, "message": message}).encode()
+        return urllib.error.HTTPError(url, status, message, {}, io.BytesIO(payload))
+
+    @staticmethod
+    def _compare(row_value, op, target):
+        if row_value is None:
+            return False
+        try:
+            left, right = float(row_value), float(target)
+        except (TypeError, ValueError):
+            left, right = str(row_value), str(target)
+        return {"eq": left == right, "neq": left != right, "lt": left < right,
+                "lte": left <= right, "gt": left > right,
+                "gte": left >= right}.get(op, False)
+
+    def _apply_filters(self, rows, params):
+        reserved = {"select", "order", "limit", "offset", "on_conflict"}
+        result = list(rows)
+        for key, values in params.items():
+            if key in reserved:
+                continue
+            expr = values[0]
+            op, _, target = expr.partition(".")
+            result = [r for r in result if self._compare(r.get(key), op, target)]
+        return result
+
+    @staticmethod
+    def _apply_order(rows, params):
+        order = params.get("order", [None])[0]
+        if not order:
+            return rows
+        column, _, direction = order.partition(".")
+        return sorted(rows, key=lambda r: str(r.get(column) or ""),
+                      reverse=(direction == "desc"))
+
+    @staticmethod
+    def _project(rows, params):
+        select = params.get("select", ["*"])[0]
+        if select == "*":
+            return [dict(r) for r in rows]
+        columns = [c.strip() for c in select.split(",")]
+        return [{c: r.get(c) for c in columns} for r in rows]
+
+    # -- transport entry point --------------------------------------------
+    def __call__(self, req, timeout=None):
+        if self.fail:
+            raise urllib.error.URLError("Connection refused")
+        url = req.full_url
+        headers = {k.lower(): v for k, v in req.headers.items()}
+        if headers.get("apikey") != self.expected_key:
+            raise self._http_error(url, 401, "401", "Invalid API key")
+
+        parsed = urllib.parse.urlparse(url)
+        table = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        if table not in self.tables:
+            raise self._http_error(url, 404, "PGRST205",
+                                   f"Could not find the table '{table}' in the schema cache")
+        params = urllib.parse.parse_qs(parsed.query)
+        method = req.get_method()
+        prefer = headers.get("prefer", "")
+        body = req.data
+        payload = json.loads(body.decode()) if body else None
+
+        if method == "GET":
+            rows = self._apply_order(self._apply_filters(self.tables[table], params), params)
+            total = len(rows)
+            range_header = headers.get("range")
+            if range_header:
+                start_s, _, end_s = range_header.partition("-")
+                start = int(start_s or 0)
+                end = int(end_s) if end_s else total - 1
+                page = rows[start:end + 1]
+                resp_headers = {"Content-Range": f"{start}-{start + len(page) - 1}/{total}"}
+            elif "limit" in params:
+                page = rows[:int(params["limit"][0])]
+                resp_headers = {"Content-Range": f"*/{total}"}
+            else:
+                page = rows
+                resp_headers = {"Content-Range": f"*/{total}"}
+            return _FakeResponse(200, json.dumps(self._project(page, params)).encode(),
+                                 resp_headers)
+
+        if method == "POST":
+            items = payload if isinstance(payload, list) else [payload]
+            inserted = []
+            on_conflict = params.get("on_conflict", [None])[0]
+            for item in items:
+                item = dict(item)
+                if on_conflict:
+                    key = on_conflict
+                    existing = [r for r in self.tables[table] if r.get(key) == item.get(key)]
+                    if existing:
+                        existing[0].update(item)
+                        inserted.append(dict(existing[0]))
+                        continue
+                if table == "memberships":
+                    lower = str(item.get("email", "")).lower()
+                    if any(str(r.get("email", "")).lower() == lower
+                           for r in self.tables[table]):
+                        raise self._http_error(
+                            url, 409, "23505",
+                            "duplicate key value violates unique constraint")
+                if table == "admins":
+                    if any(r.get("username") == item.get("username")
+                           for r in self.tables[table]):
+                        raise self._http_error(
+                            url, 409, "23505",
+                            "duplicate key value violates unique constraint")
+                if table not in ("club_info", "sessions"):
+                    self.counters[table] += 1
+                    item["id"] = self.counters[table]
+                self.tables[table].append(item)
+                inserted.append(dict(item))
+            if "return=representation" in prefer:
+                return _FakeResponse(201, json.dumps(inserted).encode())
+            return _FakeResponse(201, b"")
+
+        if method in ("PATCH", "DELETE"):
+            matched = self._apply_filters(self.tables[table], params)
+            if method == "PATCH":
+                for row in matched:
+                    row.update(payload or {})
+            else:
+                self.tables[table] = [r for r in self.tables[table] if r not in matched]
+            if "return=representation" in prefer:
+                return _FakeResponse(200, json.dumps([dict(r) for r in matched]).encode())
+            return _FakeResponse(204, b"")
+
+        raise self._http_error(url, 405, "405", "Method not allowed")
+
+
+# ---------------------------------------------------------------------------
+# Unit tests - Supabase database layer (via fake PostgREST transport)
+# ---------------------------------------------------------------------------
+
+class SupabaseUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakePostgrest(expected_key="test-secret")
+        self.db = SupabaseDatabase(
+            "https://example.supabase.co", "test-secret", opener=self.fake)
+
+    # -- backend selection -------------------------------------------------
+    def test_factory_selects_supabase(self):
+        db = create_database(environ={
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_SECRET_KEY": "test-secret",
+        })
+        self.assertIsInstance(db, SupabaseDatabase)
+        self.assertEqual(db.backend, "supabase")
+
+    def test_factory_selects_sqlite_without_env(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            db = create_database(path, environ={})
+            try:
+                self.assertEqual(db.backend, "sqlite")
+            finally:
+                db.close()
+        finally:
+            os.remove(path)
+
+    def test_factory_partial_config_raises(self):
+        with self.assertRaises(DatabaseUnavailableError):
+            create_database(environ={"SUPABASE_URL": "https://example.supabase.co"})
+        with self.assertRaises(DatabaseUnavailableError):
+            create_database(environ={"SUPABASE_SECRET_KEY": "test-secret"})
+
+    def test_factory_partial_config_does_not_create_sqlite(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        os.remove(path)  # ensure it does not exist
+        with self.assertRaises(DatabaseUnavailableError):
+            create_database(path, environ={"SUPABASE_URL": "https://x.supabase.co"})
+        self.assertFalse(os.path.exists(path))
+
+    # -- CRUD ---------------------------------------------------------------
+    def test_membership_and_duplicate(self):
+        mid = self.db.add_membership("A", "dup@example.com", "UWO Student", "Beginner")
+        self.assertGreater(mid, 0)
+        with self.assertRaises(ValueError):
+            self.db.add_membership("B", "DUP@example.com", "Staff", "Advanced")
+
+    def test_message_totals_and_submissions(self):
+        self.db.add_membership("A", "a@example.com", "UWO Student", "Beginner")
+        self.db.add_message("C", "c@example.com", "Other", "Hi")
+        totals = self.db.submission_totals()
+        self.assertEqual(totals, {"memberships": 1, "messages": 1, "total": 2})
+        subs = self.db.get_submissions()
+        self.assertEqual(len(subs), 2)
+        self.assertEqual(subs[0]["type"], "Contact Message")  # newest first
+
+    def test_event_crud(self):
+        eid = self.db.add_event("Practice", "2027-01-15", "5:00 PM", "7:00 PM",
+                                "Albee Hall", "Open")
+        self.assertGreater(eid, 0)
+        self.assertEqual(self.db.get_event(eid)["event_date"], "2027-01-15")
+        self.assertTrue(self.db.update_event(
+            eid, "Practice", "2027-01-22", "5:00 PM", "7:00 PM", "Albee Hall", "Open"))
+        self.assertEqual(self.db.list_events()[0]["event_date"], "2027-01-22")
+        self.assertFalse(self.db.update_event(
+            9999, "X", "2027-01-22", "5:00 PM", "", "", ""))
+        self.assertTrue(self.db.delete_event(eid))
+        self.assertFalse(self.db.delete_event(eid))
+        self.assertEqual(self.db.list_events(), [])
+
+    def test_board_and_club_info(self):
+        self.db.replace_board_members([
+            {"name": "One", "role": "President", "email": "one@x.com",
+             "bio": "Bio", "photo": "one.jpeg"},
+        ])
+        self.assertEqual(len(self.db.list_board_members()), 1)
+        self.db.replace_board_members([])
+        self.assertEqual(self.db.list_board_members(), [])
+        self.db.set_club_info({"club_name": "Badminton Club"})
+        self.db.set_club_info({"club_name": "Badminton Club UW-Oshkosh"})
+        self.assertEqual(self.db.get_club_info()["club_name"],
+                         "Badminton Club UW-Oshkosh")
+
+    # -- authentication & sessions ------------------------------------------
+    def test_admin_auth_and_password_update(self):
+        self.db.create_admin("owner", "topsecret")
+        self.assertIsNotNone(self.db.authenticate("owner", "topsecret"))
+        self.assertIsNone(self.db.authenticate("owner", "wrong"))
+        self.assertTrue(self.db.update_admin_password("owner", "new-password"))
+        self.assertIsNone(self.db.authenticate("owner", "topsecret"))
+        self.assertIsNotNone(self.db.authenticate("owner", "new-password"))
+        with self.assertRaises(ValueError):
+            self.db.create_admin("owner", "again")
+
+    def test_sessions_stored_hashed_and_validate(self):
+        admin_id = self.db.create_admin("owner", "topsecret")
+        token = self.db.create_session(admin_id)
+        stored = self.fake.tables["sessions"][0]
+        self.assertNotEqual(stored["token_hash"], token)
+        self.assertNotIn(token, str(stored))
+        self.assertEqual(self.db.validate_session(token), admin_id)
+        self.db.delete_session(token)
+        self.assertIsNone(self.db.validate_session(token))
+
+    def test_expired_session_rejected(self):
+        admin_id = self.db.create_admin("owner", "topsecret")
+        token = self.db.create_session(admin_id)
+        self.fake.tables["sessions"][0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+        self.assertIsNone(self.db.validate_session(token))
+
+    # -- failure handling / secret hygiene ----------------------------------
+    def test_network_failure_raises_unavailable(self):
+        self.assertTrue(self.db.ping())
+        self.fake.fail = True
+        with self.assertRaises(DatabaseUnavailableError) as ctx:
+            self.db.ping()
+        self.assertNotIn("test-secret", str(ctx.exception))
+        with self.assertRaises(DatabaseUnavailableError):
+            self.db.add_membership("A", "a@example.com", "UWO Student", "Beginner")
+
+    def test_secret_not_in_repr(self):
+        self.assertNotIn("test-secret", repr(self.db))
+
+    def test_wrong_key_rejected(self):
+        bad = SupabaseDatabase("https://example.supabase.co", "wrong-secret",
+                               opener=self.fake)
+        with self.assertRaises(SupabaseError) as ctx:
+            bad.ping()
+        self.assertEqual(ctx.exception.status, 401)
+        self.assertNotIn("wrong-secret", str(ctx.exception))
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - HTTP API backed by (fake) Supabase
+# ---------------------------------------------------------------------------
+
+class SupabaseApiTests(unittest.TestCase):
+    """End-to-end API tests with SupabaseDatabase + fake PostgREST."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fake = FakePostgrest(expected_key="test-secret")
+        cls.db = SupabaseDatabase("https://example.supabase.co", "test-secret",
+                                  opener=cls.fake)
+        cls.db.create_admin("owner", "test-password-123")
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=True)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self.server.rate_limiter.clear()
+        self.server.login_guard.clear()
+        self.fake.fail = False
+
+    def _request(self, method, path, payload=None, token=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, self._parse_body(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, self._parse_body(exc.read())
+
+    @staticmethod
+    def _parse_body(body):
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+
+    def test_status_reports_supabase_without_secret(self):
+        status, body = self._request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["demo_mode"])
+        self.assertEqual(body["database"], "supabase")
+        self.assertNotIn("test-secret", json.dumps(body))
+
+    def test_demo_gate_on_supabase(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Real", "mEmail": "real-sofa@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner",
+        })
+        self.assertEqual(status, 403)
+
+    def test_membership_persists_across_clients(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Persist", "mEmail": "supabase-persist@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner", "test_submission": "yes",
+        })
+        self.assertEqual(status, 201)
+        # A brand-new client (simulating a server restart) still sees the row.
+        restarted = SupabaseDatabase("https://example.supabase.co", "test-secret",
+                                     opener=self.fake)
+        self.assertTrue(restarted.email_registered("supabase-persist@example.com"))
+
+    def test_duplicate_409_on_supabase(self):
+        payload = {"mName": "Dup", "mEmail": "sofa-dup@example.com",
+                   "mRole": "Staff", "mLevel": "Advanced", "test_submission": "yes"}
+        self._request("POST", "/api/membership", payload)
+        status, _ = self._request("POST", "/api/membership", payload)
+        self.assertEqual(status, 409)
+
+    def test_login_and_submissions_on_supabase(self):
+        status, body = self._request("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        self.assertEqual(status, 200)
+        status, body = self._request("GET", "/api/admin/submissions",
+                                     token=body["token"])
+        self.assertEqual(status, 200)
+        self.assertIn("totals", body)
+
+    def test_event_create_visible_publicly_on_supabase(self):
+        _, login = self._request("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        status, _ = self._request("POST", "/api/admin/events", {
+            "name": "Supabase Event", "event_date": "2027-03-01",
+            "start_time": "5:00 PM", "end_time": "7:00 PM",
+            "location": "Albee Hall", "description": "Test",
+        }, token=login["token"])
+        self.assertEqual(status, 201)
+        _, body = self._request("GET", "/api/events")
+        self.assertIn("Supabase Event", [e["name"] for e in body["events"]])
+
+    def test_database_unavailable_returns_503(self):
+        self.fake.fail = True
+        try:
+            status, body = self._request("GET", "/api/events")
+            self.assertEqual(status, 503)
+            self.assertIn("unavailable", body["error"].lower())
+            self.assertNotIn("test-secret", json.dumps(body))
+        finally:
+            self.fake.fail = False
 
 
 if __name__ == "__main__":

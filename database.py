@@ -53,6 +53,14 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{1,2}:\d{2}\s*(?:AM|PM)?$", re.IGNORECASE)
 
 
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when the configured database is unreachable or misconfigured.
+
+    The HTTP layer converts this into a clear ``503`` response. Messages
+    raised with this exception must never contain credentials or secret keys.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Password hashing and session tokens
 # ---------------------------------------------------------------------------
@@ -143,6 +151,8 @@ def validate_event_date(date_str) -> tuple[bool, str]:
 class Database:
     """Thin wrapper around a SQLite connection with application methods."""
 
+    backend = "sqlite"
+
     def __init__(self, path: str = DB_FILENAME):
         self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False)
@@ -217,6 +227,11 @@ class Database:
 
     def close(self) -> None:
         self.conn.close()
+
+    def ping(self) -> bool:
+        """Return True if the database answers a trivial query."""
+        self.conn.execute("SELECT 1").fetchone()
+        return True
 
     # -- memberships -------------------------------------------------------
     def email_registered(self, email: str) -> bool:
@@ -448,8 +463,12 @@ class Database:
 # Sample / seed data (fictional, safe for public repositories)
 # ---------------------------------------------------------------------------
 
-def seed_database(db: Database) -> None:
-    """Load fictional sample data for demonstration and testing."""
+def seed_database(db) -> None:
+    """Load fictional sample data for demonstration and testing.
+
+    Works with any object implementing the ``Database`` interface (SQLite
+    locally, Supabase in production).
+    """
     # Executive board (fictional names already used in the site UI).
     db.replace_board_members([
         {"name": "Khang Nguyen", "role": "Vice President",

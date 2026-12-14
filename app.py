@@ -5,7 +5,7 @@ app.py
 Badminton Club UW-Oshkosh - Python application server.
 
 Serves the website's static files (HTML, CSS, JavaScript, images) and exposes a
-JSON API backed by a SQLite database for:
+JSON API backed by Supabase PostgreSQL in production (SQLite locally) for:
 
     * membership registrations
     * contact messages
@@ -39,8 +39,15 @@ Environment variables:
     ADMIN_PASSWORD   Initial/override administrator password (first run only,
                      or use --reset-admin-password to change it later).
     DATABASE_PATH    Location of the SQLite database file (default:
-                     badminton_club.db). Point this at persistent storage to
-                     keep data across restarts.
+                     badminton_club.db). Used for local development when
+                     Supabase is not configured.
+    SUPABASE_URL     Supabase project URL, e.g. https://<ref>.supabase.co.
+                     When set (with the secret key), Supabase is the
+                     permanent database and takes precedence over SQLite.
+    SUPABASE_SECRET_KEY
+                     Supabase secret/service-role key. Server-side ONLY --
+                     never expose it in frontend code, Git, logs, or API
+                     responses. (SUPABASE_SERVICE_ROLE_KEY is also accepted.)
     DEMO_MODE        When "1"/"true"/"yes"/"on", enables demonstration mode:
                      membership and contact submissions are rejected unless the
                      client explicitly marks them as fictional test data.
@@ -59,9 +66,11 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, ALLOWED_SUBJECTS,
-                      DB_FILENAME, Database, seed_database, validate_choice,
-                      validate_email, validate_event_date, validate_name)
+                      DB_FILENAME, Database, DatabaseUnavailableError,
+                      seed_database, validate_choice, validate_email,
+                      validate_event_date, validate_name)
 from security import LoginGuard, RateLimiter, message_looks_like_spam
+from supabase_db import SupabaseDatabase, SupabaseError, create_database
 
 # Directory containing this script (used to locate static files).
 BASE_DIR = Path(__file__).resolve().parent
@@ -131,9 +140,11 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 
     # -- shared state ------------------------------------------------------
     # These are set on the server instance before serving (see create_server).
-    db: Database = None
+    # `db` is either the SQLite `Database` (local/tests) or `SupabaseDatabase`
+    # (Render/production); both expose the same interface.
+    db = None
 
-    def _get_db(self) -> Database:
+    def _get_db(self):
         return self.server.db  # type: ignore[attr-defined]
 
     def _rate_limiter(self) -> RateLimiter:
@@ -164,7 +175,47 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
     # -- routing -----------------------------------------------------------
+    def _db_error_response(self, exc) -> None:
+        """Send a clear 503 when the configured database is unavailable.
+
+        The exception message is logged server-side only (it never contains
+        credentials). There is deliberately NO fallback to another database:
+        when Supabase is configured, losing data silently is worse than
+        failing loudly.
+        """
+        sys.stderr.write(f"Database unavailable: {exc}\n")
+        try:
+            json_response(self, 503, {
+                "error": "Database temporarily unavailable. Please try again later."
+            })
+        except Exception:
+            pass
+
     def do_GET(self):
+        try:
+            self._route_get()
+        except (DatabaseUnavailableError, SupabaseError) as exc:
+            self._db_error_response(exc)
+
+    def do_POST(self):
+        try:
+            self._route_post()
+        except (DatabaseUnavailableError, SupabaseError) as exc:
+            self._db_error_response(exc)
+
+    def do_PUT(self):
+        try:
+            self._route_put()
+        except (DatabaseUnavailableError, SupabaseError) as exc:
+            self._db_error_response(exc)
+
+    def do_DELETE(self):
+        try:
+            self._route_delete()
+        except (DatabaseUnavailableError, SupabaseError) as exc:
+            self._db_error_response(exc)
+
+    def _route_get(self):
         path = urlparse(self.path).path
         if path.startswith("/api/admin/"):
             self.handle_admin_get(path)
@@ -173,7 +224,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         else:
             self.serve_static(path)
 
-    def do_POST(self):
+    def _route_post(self):
         path = urlparse(self.path).path
         if path == "/api/membership":
             self.handle_membership()
@@ -188,7 +239,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         else:
             json_response(self, 404, {"error": "Not found."})
 
-    def do_PUT(self):
+    def _route_put(self):
         path = urlparse(self.path).path
         if path.startswith("/api/admin/events/"):
             self.handle_admin_event_update(path)
@@ -197,7 +248,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         else:
             json_response(self, 404, {"error": "Not found."})
 
-    def do_DELETE(self):
+    def _route_delete(self):
         path = urlparse(self.path).path
         if path.startswith("/api/admin/events/"):
             self.handle_admin_event_delete(path)
@@ -222,7 +273,10 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         elif path == "/api/health":
             json_response(self, 200, {"status": "ok"})
         elif path == "/api/status":
-            json_response(self, 200, {"demo_mode": self._demo_mode()})
+            json_response(self, 200, {
+                "demo_mode": self._demo_mode(),
+                "database": getattr(self._get_db(), "backend", "sqlite"),
+            })
         else:
             json_response(self, 404, {"error": "Not found."})
 
@@ -520,7 +574,7 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 # Server setup
 # ---------------------------------------------------------------------------
 
-def initialize_admin(db: Database, skip: bool) -> None:
+def initialize_admin(db, skip: bool) -> None:
     """Create the initial admin account and print credentials if generated."""
     if skip:
         return
@@ -538,14 +592,19 @@ def initialize_admin(db: Database, skip: bool) -> None:
     print("=" * 62)
     print("Administrator account initialized")
     print(f"  Username: {ADMIN_USERNAME}")
-    print(f"  Password: {password}")
     if generated:
+        # Only ever print a password that was generated just now (it exists
+        # nowhere else). A password supplied via ADMIN_PASSWORD is already
+        # known to the operator and must not be echoed into logs.
+        print(f"  Password: {password}")
         print("  (A random password was generated because ADMIN_PASSWORD was")
         print("   not set. Save it now - it will not be shown again.)")
+    else:
+        print("  Password: (from ADMIN_PASSWORD environment variable)")
     print("=" * 62)
 
 
-def create_server(db: Database, host: str, port: int,
+def create_server(db, host: str, port: int,
                   demo_mode: bool = False) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), BadmintonHandler)
     server.db = db  # type: ignore[attr-defined]
@@ -563,7 +622,7 @@ def env_flag(name: str, default: bool = False) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
-def reset_admin_password(db: Database) -> None:
+def reset_admin_password(db) -> None:
     """Change the existing admin password without touching saved submissions.
 
     The new password is read from the ADMIN_PASSWORD environment variable or,
@@ -592,15 +651,17 @@ def reset_admin_password(db: Database) -> None:
 
 
 def main(argv=None) -> int:
-    # Configurable database location: DATABASE_PATH overrides the default.
-    # This lets us point at persistent storage (e.g. a mounted disk) without
-    # changing any application code.
+    # Configurable locations: SUPABASE_URL + SUPABASE_SECRET_KEY select
+    # Supabase (permanent, production); otherwise DATABASE_PATH/--db selects
+    # local SQLite (development/tests). See create_database() for the exact
+    # precedence and the no-silent-fallback rule.
     default_db = os.environ.get("DATABASE_PATH", DB_FILENAME)
 
     parser = argparse.ArgumentParser(description="Badminton Club UW-Oshkosh server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--db", default=default_db)
+    parser.add_argument("--db", default=default_db,
+                        help="SQLite database path (ignored when Supabase is configured)")
     parser.add_argument("--seed", action="store_true",
                         help="Load fictional sample data on first run")
     parser.add_argument("--no-password", action="store_true",
@@ -611,7 +672,30 @@ def main(argv=None) -> int:
 
     demo_mode = env_flag("DEMO_MODE", default=False)
 
-    db = Database(args.db)
+    try:
+        db = create_database(args.db)
+    except DatabaseUnavailableError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    using_supabase = isinstance(db, SupabaseDatabase)
+    try:
+        db.ping()
+    except (DatabaseUnavailableError, SupabaseError) as exc:
+        # Fail loudly. Never fall back to temporary SQLite storage, which
+        # would silently lose data on Render's ephemeral filesystem.
+        print(f"Error: configured database is unavailable: {exc}", file=sys.stderr)
+        if using_supabase:
+            print("Check SUPABASE_URL / SUPABASE_SECRET_KEY and confirm that "
+                  "supabase_setup.sql has been run in the Supabase SQL Editor.",
+                  file=sys.stderr)
+        db.close()
+        return 1
+
+    if using_supabase:
+        print("Using Supabase database (PostgreSQL via REST API).")
+    else:
+        print(f"Using local SQLite database: {args.db}")
 
     if args.reset_admin_password:
         reset_admin_password(db)

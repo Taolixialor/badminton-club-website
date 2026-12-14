@@ -3,7 +3,8 @@
 A website and Python web application for the Badminton Club at UW-Oshkosh. The
 site presents club information, an executive board, a photo gallery, and an
 interactive events calendar, and it collects membership registrations and
-contact messages through forms backed by a SQLite database.
+contact messages through forms backed by a database — Supabase PostgreSQL in
+production (via its REST API) and SQLite for local development and tests.
 
 ## Organizational Problem
 
@@ -36,8 +37,9 @@ This application solves that problem by providing:
 * Membership registration form with server-side validation and duplicate
   email prevention.
 * Contact message form with server-side validation.
-* SQLite database for memberships, messages, events, board members, and club
-  information.
+* Database storage for memberships, messages, events, board members, and
+  club information — **Supabase PostgreSQL** in production (permanent across
+  restarts), SQLite locally.
 * Secure administrator authentication (hashed passwords, session tokens).
 * Basic spam protection: rate limiting, login lockout, request-size limits,
   and a honeypot field.
@@ -50,7 +52,8 @@ The application intentionally uses only the **Python standard library** and
 plain HTML/CSS/JavaScript — no third-party frameworks or packages:
 
 * `http.server` — HTTP server and request handling
-* `sqlite3` — persistent relational database
+* `sqlite3` — local development/test database
+* `urllib.request` — Supabase PostgREST REST API client (no `supabase-py`)
 * `json` — API request/response encoding
 * `datetime` — automatic timestamps and session expiry
 * `pathlib` — safe static-file resolution
@@ -87,7 +90,9 @@ Configuration environment variables:
 | Variable | Purpose |
 |----------|---------|
 | `ADMIN_PASSWORD` | Initial administrator password (first run only). |
-| `DATABASE_PATH` | Location of the SQLite database file (default `badminton_club.db`). |
+| `SUPABASE_URL` | Supabase project URL. When set (with the secret key), Supabase is the permanent database. |
+| `SUPABASE_SECRET_KEY` | Supabase secret/service-role key. **Server-side only** — never commit or expose it. (`SUPABASE_SERVICE_ROLE_KEY` is also accepted.) |
+| `DATABASE_PATH` | SQLite file for local development (default `badminton_club.db`). Ignored when Supabase is configured. |
 | `DEMO_MODE` | When `"true"`/`"1"`/`"yes"`/`"on"`, only fictional test submissions are accepted. |
 
 ## How to Access the Website Locally
@@ -150,6 +155,9 @@ ADMIN_PASSWORD="your-new-password" python app.py --reset-admin-password
 
 > Do **not** delete `badminton_club.db` unless you want to erase all saved
 > submissions. Use `--reset-admin-password` to keep your data intact.
+> In production (Supabase), the same flag updates the password in Supabase;
+> alternatively, delete the admin row in Supabase Table Editor and restart
+> the service so it is recreated from `ADMIN_PASSWORD`.
 
 ## How to Test the Application
 
@@ -171,6 +179,9 @@ The tests cover:
 * Event creation and calendar display.
 * Rate limiting, login lockout, request-size limits, and spam protection.
 * Demonstration-mode behavior.
+* Supabase integration (against an in-memory fake PostgREST transport: CRUD,
+  duplicate handling, hashed sessions, unavailable-database errors, and
+  backend selection — no network or Supabase account needed).
 
 To test manually from a second browser or device on the same machine, run the
 server with `--host 0.0.0.0`, then visit `http://<your-local-ip>:8000`.
@@ -178,31 +189,81 @@ server with `--host 0.0.0.0`, then visit `http://<your-local-ip>:8000`.
 ## Deploying to Render
 
 The application includes a `render.yaml` Blueprint and can be deployed on
-Render's free Python Web Service plan.
+Render's free Python Web Service plan, with **Supabase** providing permanent
+database storage (Render's free filesystem is ephemeral, so SQLite alone
+would lose data on every restart).
+
+### Step 1 — Create the Supabase database
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. Open **SQL Editor → New query**, paste the entire contents of
+   [`supabase_setup.sql`](supabase_setup.sql), and click **Run**.
+   This creates `memberships`, `messages`, `events`, `board_members`,
+   `club_info`, `admins`, and `sessions` with constraints, indexes, and
+   Row Level Security enabled. Re-running it is safe (idempotent).
+3. Verify in **Table Editor** that all seven tables exist.
+
+**Security model:** RLS is enabled on every table with **no** permissive
+policies, and table privileges are revoked from the `anon`/`authenticated`
+roles. Direct public API access is therefore denied. The Python server
+authenticates with the secret/service-role key, which bypasses RLS — that
+key is the only credential that can reach the data and must stay server-side.
+
+### Step 2 — Configure Render environment variables
+
+In Render's **Environment** tab (or via `render.yaml`), set:
+
+* `SUPABASE_URL` — from Supabase **Settings → API → Project URL**.
+* `SUPABASE_SECRET_KEY` — from Supabase **Settings → API → secret/service-role
+  key**. **Never commit this value, paste it into frontend code, or log it.**
+* `ADMIN_PASSWORD` — your chosen administrator password (required; used to
+  create the admin account on first run in Supabase).
+* `DEMO_MODE` — `true` for the public demonstration.
+
+`DATABASE_PATH` is then unnecessary in production: when both Supabase
+variables are set, Supabase takes precedence and SQLite is not used. If only
+one Supabase variable is set, the app reports a clear misconfiguration error
+and refuses to start rather than silently falling back to temporary storage.
+
+### Step 3 — Deploy
 
 1. Push the project to a Git repository.
 2. In Render, create a new **Web Service** and connect the repository, or use
    the `render.yaml` Blueprint.
-3. Set the environment variables in the Render dashboard:
-   * `ADMIN_PASSWORD` — your chosen administrator password (required).
-   * `DEMO_MODE` — set to `true` for a public demonstration.
-   * `DATABASE_PATH` — `badminton_club.db` (see the persistence note below).
-4. Deploy. The configured commands are:
-   * **Build:** `python -m compileall app.py database.py`
+3. Deploy. The configured commands are:
+   * **Build:** `python -m compileall app.py database.py security.py supabase_db.py`
    * **Start:** `python app.py --host 0.0.0.0 --port $PORT`
 
 The site will then be available at your `*.onrender.com` URL (Render provides
-HTTPS automatically).
+HTTPS automatically). Confirm the backend with `GET /api/status`, which
+returns `{"database": "supabase", "demo_mode": true}` — it never includes
+any secret.
+
+### Testing persistence after a Render restart
+
+1. With `DEMO_MODE=true`, submit a fictional membership (tick **"This is
+   fictional test data"**) using a unique email such as
+   `persistence-check-<today>@example.com`.
+2. Open `<site>/submissions.html`, sign in, and confirm the submission is
+   listed. Note the totals.
+3. In Render, restart the web service (**Manual Deploy → Restart**, or a new
+   deploy). The free instance may also spin down and wake on request.
+4. Sign in again and confirm the same submission is still listed with the
+   same totals. Also check the row in Supabase **Table Editor → memberships**.
+5. (Optional failure check) Temporarily break `SUPABASE_URL` in Render,
+   restart, and confirm the app reports an unavailable-database error
+   instead of accepting submissions into temporary storage. Restore the
+   correct value and restart; your data reappears unchanged.
 
 ### Free Plan Limitations (important)
 
-* **Ephemeral filesystem** — the free plan has no persistent disk. The SQLite
-  database is **reset on every deploy and restart**, so memberships, messages,
-  events, and the admin account are lost each time. Attaching a paid
-  Persistent Disk (and pointing `DATABASE_PATH` at it) is required to retain
-  data — this has **not** been configured.
+* **Ephemeral web filesystem** — irrelevant to data now that Supabase is the
+  database, but any local file written by the app is still lost on restart.
 * **Cold starts** — free web services sleep after ~15 minutes of inactivity;
   the first request afterward is slow while the instance restarts.
+* **Supabase free projects pause** after 7 days without database activity;
+  restore the project from the Supabase dashboard if the app ever reports
+  that its database is unavailable.
 * **No external process** — the app uses Python's `http.server`, which is
   suitable for a classroom demonstration but is not a production web server.
 
@@ -214,8 +275,10 @@ HTTPS automatically).
 * Rate limiting and login lockout are lightweight, **in-memory** protections:
   they reset when the process restarts and are shared across all clients
   behind a reverse proxy that does not forward `X-Forwarded-For`.
-* The SQLite database is a single local file; it does not support concurrent
-  multi-server deployment.
+* The SQLite database is a single local file used only for development;
+  production uses Supabase. Neither supports concurrent multi-server
+  deployment, and replacing the whole executive board via Supabase REST is
+  not transactional across requests.
 * Session tokens are stored client-side in `sessionStorage` and passed as
   Bearer tokens; this is suitable for a local demo but a production system
   would use secure, HttpOnly cookies.
@@ -236,13 +299,20 @@ HTTPS automatically).
 * Request bodies larger than 64 KB are rejected, a hidden honeypot field
   silently drops bot submissions, and contact messages containing URLs are
   rejected as spam.
+* With Supabase, every table has Row Level Security enabled and no public
+  policies: only the server's secret key (kept exclusively in Render
+  environment variables) can access the data. If Supabase is configured but
+  unreachable, the API returns a clear `503` and the server refuses to start
+  — it never silently falls back to temporary SQLite storage.
 
 ## Project Structure
 
 ```
 badminton-club-website/
 ├── app.py            # HTTP server, API routing, admin initialization
-├── database.py       # SQLite schema, CRUD, validation, auth
+├── database.py       # SQLite database (local/tests), validation, auth
+├── supabase_db.py    # Supabase/PostgREST database (production)
+├── supabase_setup.sql# Supabase schema, indexes, RLS setup
 ├── security.py       # rate limiting, login lockout, spam heuristics
 ├── test_app.py       # automated tests (unittest)
 ├── index.html        # public homepage

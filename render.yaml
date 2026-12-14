@@ -3,13 +3,21 @@ services:
     name: badminton-club-uwo
     runtime: python
     plan: free
-    buildCommand: python -m compileall app.py database.py
+    buildCommand: python -m compileall app.py database.py security.py supabase_db.py
     startCommand: python app.py --host 0.0.0.0 --port $PORT
     envVars:
       - key: ADMIN_PASSWORD
         sync: false
         # Set this in the Render dashboard (Environment tab). It is used as the
         # initial administrator password on first run.
+      - key: SUPABASE_URL
+        sync: false
+        # Supabase project URL (Settings -> API -> Project URL). When set with
+        # SUPABASE_SECRET_KEY, Supabase is the permanent database.
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+        # Supabase secret/service-role key (server-side ONLY). Never commit
+        # this value or expose it in frontend code.
       - key: DEMO_MODE
         value: "true"
         # Demonstration mode: only fictional test submissions are accepted, and
@@ -17,6 +25,7 @@ services:
         # real membership registrations.
       - key: DATABASE_PATH
         value: badminton_club.db
-        # On Render's free plan the filesystem is ephemeral, so this database is
-        # reset on every deploy/restart. Point this at a mounted persistent
-        # disk (paid) to retain data across restarts.
+        # Local SQLite file used ONLY when Supabase is not configured
+        # (local development/tests). Ignored in production once SUPABASE_URL
+        # and SUPABASE_SECRET_KEY are set, so data persists in Supabase
+        # across Render restarts despite the ephemeral filesystem.

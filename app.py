@@ -33,6 +33,17 @@ Optional flags:
 The administrator account is initialized on first run. Set the ADMIN_PASSWORD
 environment variable to choose the initial password, otherwise a random one is
 generated and printed to the console once.
+
+Environment variables:
+
+    ADMIN_PASSWORD   Initial/override administrator password (first run only,
+                     or use --reset-admin-password to change it later).
+    DATABASE_PATH    Location of the SQLite database file (default:
+                     badminton_club.db). Point this at persistent storage to
+                     keep data across restarts.
+    DEMO_MODE        When "1"/"true"/"yes"/"on", enables demonstration mode:
+                     membership and contact submissions are rejected unless the
+                     client explicitly marks them as fictional test data.
 """
 
 from __future__ import annotations
@@ -50,6 +61,7 @@ from urllib.parse import unquote, urlparse
 from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, ALLOWED_SUBJECTS,
                       DB_FILENAME, Database, seed_database, validate_choice,
                       validate_email, validate_event_date, validate_name)
+from security import LoginGuard, RateLimiter, message_looks_like_spam
 
 # Directory containing this script (used to locate static files).
 BASE_DIR = Path(__file__).resolve().parent
@@ -59,6 +71,14 @@ ADMIN_USERNAME = "owner"
 
 # Maximum size (bytes) of a JSON request body.
 MAX_BODY_BYTES = 64 * 1024
+
+# Rate limits for public (unauthenticated) endpoints.
+PUBLIC_RATE_LIMIT = 5        # requests allowed ...
+PUBLIC_RATE_WINDOW = 60.0    # ... per 60 seconds, per client
+
+# Login attempt protection.
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_SECONDS = 900.0  # 15 minutes
 
 # File extensions that may be served as static assets. Anything else
 # (databases, source code, environment files, Git metadata) is refused so that
@@ -115,6 +135,30 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 
     def _get_db(self) -> Database:
         return self.server.db  # type: ignore[attr-defined]
+
+    def _rate_limiter(self) -> RateLimiter:
+        return self.server.rate_limiter  # type: ignore[attr-defined]
+
+    def _login_guard(self) -> LoginGuard:
+        return self.server.login_guard  # type: ignore[attr-defined]
+
+    def _demo_mode(self) -> bool:
+        return self.server.demo_mode  # type: ignore[attr-defined]
+
+    def _client_ip(self) -> str:
+        """Return the best available client IP (handles reverse proxies)."""
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        return self.client_address[0]
+
+    def _check_rate_limit(self, scope: str) -> bool:
+        """Return True if the request is within limits, else respond 429."""
+        key = f"{scope}:{self._client_ip()}"
+        if self._rate_limiter().allow(key):
+            return True
+        json_response(self, 429, {"error": "Too many requests. Please try again later."})
+        return False
 
     def log_message(self, fmt, *args):  # keep console output concise
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
@@ -177,15 +221,56 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             json_response(self, 200, {"events": self._get_db().list_events()})
         elif path == "/api/health":
             json_response(self, 200, {"status": "ok"})
+        elif path == "/api/status":
+            json_response(self, 200, {"demo_mode": self._demo_mode()})
         else:
             json_response(self, 404, {"error": "Not found."})
 
+    def _reject_oversized(self) -> bool:
+        """Return True (and send 413) if the request body is too large."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length > MAX_BODY_BYTES:
+            json_response(self, 413, {"error": "Request body too large."})
+            return True
+        return False
+
+    def _honeypot_triggered(self, body: dict) -> bool:
+        """Return True if a hidden anti-bot field was filled in."""
+        # "website" is a hidden field real users never see or fill.
+        for field in ("website", "url", "company_website"):
+            value = body.get(field)
+            if value and str(value).strip():
+                return True
+        return False
+
     def handle_membership(self):
+        if self._reject_oversized():
+            return
+        if not self._check_rate_limit("membership"):
+            return
         body = read_json_body(self)
+
+        # Silently drop obvious bot submissions (hidden field filled in).
+        if self._honeypot_triggered(body):
+            return json_response(self, 201, {
+                "message": "Thank you! Your membership registration has been received."
+            })
+
         name = body.get("mName") or body.get("name")
         email = body.get("mEmail") or body.get("email")
         role = body.get("mRole") or body.get("role")
         skill = body.get("mLevel") or body.get("skill_level")
+
+        # Demonstration mode: require an explicit test-data flag.
+        if self._demo_mode() and not body.get("test_submission"):
+            return json_response(self, 403, {
+                "error": "This site is in demonstration mode. "
+                         "Only fictional test submissions are accepted. "
+                         "Please tick the 'This is fictional test data' box."
+            })
 
         ok, msg = validate_name(name)
         if not ok:
@@ -210,11 +295,36 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         })
 
     def handle_contact(self):
+        if self._reject_oversized():
+            return
+        if not self._check_rate_limit("contact"):
+            return
         body = read_json_body(self)
+
+        # Silently drop obvious bot submissions (hidden field filled in).
+        if self._honeypot_triggered(body):
+            return json_response(self, 201, {
+                "message": "Thank you! Your message has been sent."
+            })
+
         name = body.get("cName") or body.get("name")
         email = body.get("cEmail") or body.get("email")
         subject = body.get("cSubject") or body.get("subject")
         message = body.get("cMessage") or body.get("message")
+
+        # Demonstration mode: require an explicit test-data flag.
+        if self._demo_mode() and not body.get("test_submission"):
+            return json_response(self, 403, {
+                "error": "This site is in demonstration mode. "
+                         "Only fictional test submissions are accepted. "
+                         "Please tick the 'This is fictional test data' box."
+            })
+
+        # Basic spam protection: reject messages that contain links.
+        if message_looks_like_spam(message):
+            return json_response(self, 400, {
+                "error": "Your message contains a link, which is not allowed."
+            })
 
         ok, msg = validate_name(name)
         if not ok:
@@ -238,14 +348,26 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 
     # -- admin authentication ---------------------------------------------
     def handle_login(self):
+        if self._reject_oversized():
+            return
         body = read_json_body(self)
         username = str(body.get("username", "")).strip()
         password = str(body.get("password", ""))
 
+        # Lockout key combines the username and client IP to prevent both
+        # targeted brute-force and distributed guessing.
+        guard_key = f"{username.lower()}:{self._client_ip()}"
+        if self._login_guard().is_locked(guard_key):
+            return json_response(self, 429, {
+                "error": "Too many failed login attempts. Please try again later."
+            })
+
         admin = self._get_db().authenticate(username, password)
         if admin is None:
+            self._login_guard().record_failure(guard_key)
             return json_response(self, 401, {"error": "Incorrect username or password."})
 
+        self._login_guard().reset(guard_key)
         token = self._get_db().create_session(admin["id"])
         return json_response(self, 200, {"token": token, "username": admin["username"]})
 
@@ -423,10 +545,22 @@ def initialize_admin(db: Database, skip: bool) -> None:
     print("=" * 62)
 
 
-def create_server(db: Database, host: str, port: int) -> ThreadingHTTPServer:
+def create_server(db: Database, host: str, port: int,
+                  demo_mode: bool = False) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), BadmintonHandler)
     server.db = db  # type: ignore[attr-defined]
+    server.rate_limiter = RateLimiter(PUBLIC_RATE_LIMIT, PUBLIC_RATE_WINDOW)  # type: ignore[attr-defined]
+    server.login_guard = LoginGuard(LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_SECONDS)  # type: ignore[attr-defined]
+    server.demo_mode = demo_mode  # type: ignore[attr-defined]
     return server
+
+
+def env_flag(name: str, default: bool = False) -> bool:
+    """Read a boolean environment variable ('1', 'true', 'yes', 'on')."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 def reset_admin_password(db: Database) -> None:
@@ -458,10 +592,15 @@ def reset_admin_password(db: Database) -> None:
 
 
 def main(argv=None) -> int:
+    # Configurable database location: DATABASE_PATH overrides the default.
+    # This lets us point at persistent storage (e.g. a mounted disk) without
+    # changing any application code.
+    default_db = os.environ.get("DATABASE_PATH", DB_FILENAME)
+
     parser = argparse.ArgumentParser(description="Badminton Club UW-Oshkosh server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--db", default=DB_FILENAME)
+    parser.add_argument("--db", default=default_db)
     parser.add_argument("--seed", action="store_true",
                         help="Load fictional sample data on first run")
     parser.add_argument("--no-password", action="store_true",
@@ -469,6 +608,8 @@ def main(argv=None) -> int:
     parser.add_argument("--reset-admin-password", action="store_true",
                         help="Change the admin password without deleting data")
     args = parser.parse_args(argv)
+
+    demo_mode = env_flag("DEMO_MODE", default=False)
 
     db = Database(args.db)
 
@@ -482,9 +623,11 @@ def main(argv=None) -> int:
 
     initialize_admin(db, args.no_password)
 
-    server = create_server(db, args.host, args.port)
+    server = create_server(db, args.host, args.port, demo_mode=demo_mode)
     url = f"http://{args.host}:{args.port}"
     print(f"Serving Badminton Club UW-Oshkosh at {url}")
+    if demo_mode:
+        print("[DEMO MODE] Only fictional test submissions are accepted.")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

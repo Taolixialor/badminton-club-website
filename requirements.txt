@@ -1,0 +1,4 @@
+# The Badminton Club UW-Oshkosh application uses only the Python standard
+# library (http.server, sqlite3, json, datetime, pathlib, secrets, hashlib,
+# hmac, re, argparse, unittest). There are no third-party dependencies to
+# install, so this requirements file is intentionally empty.

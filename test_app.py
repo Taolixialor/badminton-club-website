@@ -30,6 +30,7 @@ from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, Database,
                       hash_password, seed_database, validate_choice,
                       validate_email, validate_event_date, validate_name,
                       verify_password)
+from security import LoginGuard, RateLimiter, message_looks_like_spam
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +339,224 @@ class ApiTests(unittest.TestCase):
         encoded = urllib.parse.quote("Morepicture (2).jpeg")
         status, _ = self._request("GET", "/" + encoded)
         self.assertEqual(status, 200)
+
+
+# ---------------------------------------------------------------------------
+# Unit tests - security helpers
+# ---------------------------------------------------------------------------
+
+class SecurityUnitTests(unittest.TestCase):
+    def test_rate_limiter_allows_then_blocks(self):
+        rl = RateLimiter(3, 60.0)
+        self.assertTrue(rl.allow("x"))
+        self.assertTrue(rl.allow("x"))
+        self.assertTrue(rl.allow("x"))
+        self.assertFalse(rl.allow("x"))  # 4th exceeds limit
+
+    def test_rate_limiter_isolated_by_key(self):
+        rl = RateLimiter(1, 60.0)
+        self.assertTrue(rl.allow("a"))
+        self.assertTrue(rl.allow("b"))  # different key, not blocked
+
+    def test_login_guard_locks_after_failures(self):
+        lg = LoginGuard(3, 60.0)
+        for _ in range(3):
+            lg.record_failure("k")
+        self.assertTrue(lg.is_locked("k"))
+
+    def test_login_guard_reset(self):
+        lg = LoginGuard(3, 60.0)
+        lg.record_failure("k")
+        lg.reset("k")
+        self.assertFalse(lg.is_locked("k"))
+
+    def test_spam_detection(self):
+        self.assertTrue(message_looks_like_spam("visit http://example.com"))
+        self.assertTrue(message_looks_like_spam("check www.example.com"))
+        self.assertFalse(message_looks_like_spam("When do you play?"))
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - HTTP security features
+# ---------------------------------------------------------------------------
+
+class SecurityApiTests(unittest.TestCase):
+    """Tests for rate limiting, lockout, size limits, spam, and honeypot."""
+
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.db.create_admin("owner", "test-password-123")
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=False)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def setUp(self):
+        self.server.rate_limiter.clear()
+        self.server.login_guard.clear()
+
+    def _request(self, method, path, payload=None, token=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, self._parse_body(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, self._parse_body(exc.read())
+
+    @staticmethod
+    def _parse_body(body):
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+
+    def test_rate_limit_membership(self):
+        for i in range(5):
+            payload = {"mName": "Rate", "mEmail": f"rate{i}@example.com",
+                       "mRole": "UWO Student", "mLevel": "Beginner"}
+            status, _ = self._request("POST", "/api/membership", payload)
+            self.assertEqual(status, 201)
+        payload = {"mName": "Rate", "mEmail": "rate9@example.com",
+                   "mRole": "UWO Student", "mLevel": "Beginner"}
+        status, _ = self._request("POST", "/api/membership", payload)
+        self.assertEqual(status, 429)
+
+    def test_login_lockout(self):
+        for _ in range(5):
+            status, _ = self._request("POST", "/api/admin/login",
+                                      {"username": "owner", "password": "wrong"})
+            self.assertEqual(status, 401)
+        # 6th attempt is locked, even with the correct password.
+        status, _ = self._request("POST", "/api/admin/login",
+                                  {"username": "owner", "password": "test-password-123"})
+        self.assertEqual(status, 429)
+
+    def test_request_size_limit(self):
+        big = "x" * 70000
+        status, _ = self._request("POST", "/api/contact", {
+            "cName": "Big", "cEmail": "big@example.com",
+            "cSubject": "Other", "cMessage": big,
+        })
+        self.assertEqual(status, 413)
+
+    def test_spam_url_rejected(self):
+        status, _ = self._request("POST", "/api/contact", {
+            "cName": "Spam", "cEmail": "spam@example.com",
+            "cSubject": "Other", "cMessage": "Check http://spam.example.com",
+        })
+        self.assertEqual(status, 400)
+
+    def test_honeypot_dropped(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Bot", "mEmail": "bot@example.com",
+            "mRole": "Staff", "mLevel": "Beginner", "website": "spam.example.com",
+        })
+        self.assertEqual(status, 201)  # fake success, silently dropped
+        # Verify the bot submission was not stored.
+        _, login = self._request("POST", "/api/admin/login",
+                                 {"username": "owner", "password": "test-password-123"})
+        status, body = self._request("GET", "/api/admin/submissions", token=login["token"])
+        self.assertEqual(status, 200)
+        emails = [s["email"] for s in body["submissions"]]
+        self.assertNotIn("bot@example.com", emails)
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - demonstration mode
+# ---------------------------------------------------------------------------
+
+class DemoModeTests(unittest.TestCase):
+    """Tests for DEMO_MODE behavior (only fictional test submissions)."""
+
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.db.create_admin("owner", "test-password-123")
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=True)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def setUp(self):
+        self.server.rate_limiter.clear()
+
+    def _request(self, method, path, payload=None, token=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, self._parse_body(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, self._parse_body(exc.read())
+
+    @staticmethod
+    def _parse_body(body):
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+
+    def test_status_reports_demo_mode(self):
+        status, body = self._request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["demo_mode"])
+
+    def test_membership_rejected_without_test_flag(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Real Person", "mEmail": "real@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner",
+        })
+        self.assertEqual(status, 403)
+
+    def test_contact_rejected_without_test_flag(self):
+        status, _ = self._request("POST", "/api/contact", {
+            "cName": "Real Person", "cEmail": "real@example.com",
+            "cSubject": "General Inquiry", "cMessage": "When do you play?",
+        })
+        self.assertEqual(status, 403)
+
+    def test_membership_accepted_with_test_flag(self):
+        status, _ = self._request("POST", "/api/membership", {
+            "mName": "Test Person", "mEmail": "test@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner", "test_submission": "yes",
+        })
+        self.assertEqual(status, 201)
 
 
 if __name__ == "__main__":

@@ -17,15 +17,18 @@ Run with:
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from unittest import mock
 
 from app import (BadmintonHandler, create_server, extract_client_ip,
@@ -1356,6 +1359,228 @@ class HardeningApiTests(unittest.TestCase):
         self.assertIn("event.create", actions)
         status, _ = self._request("GET", "/api/admin/activity")
         self.assertEqual(status, 401)
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - clean URLs, legacy redirects, production mode
+# ---------------------------------------------------------------------------
+
+class CleanUrlTests(unittest.TestCase):
+    """Clean URLs (/events, /privacy, /admin) and legacy .html redirects."""
+
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=False)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def _raw_get(self, path):
+        """GET without following redirects. Returns (status, headers, body)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            body = resp.read()
+            headers = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, headers, body
+        finally:
+            conn.close()
+
+    def test_root_serves_homepage(self):
+        status, _h, body = self._raw_get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Badminton Club", body)
+
+    def test_clean_events_route(self):
+        status, _h, body = self._raw_get("/events")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Badminton Schedule", body)
+
+    def test_clean_privacy_route(self):
+        status, _h, body = self._raw_get("/privacy")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Privacy Policy", body)
+
+    def test_clean_admin_route(self):
+        status, _h, body = self._raw_get("/admin")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Owner Access", body)
+
+    def test_legacy_html_redirects(self):
+        expected = {
+            "/index.html": "/",
+            "/events.html": "/events",
+            "/privacy.html": "/privacy",
+            "/submissions.html": "/admin",
+        }
+        for old, new in expected.items():
+            with self.subTest(old=old):
+                status, headers, _b = self._raw_get(old)
+                self.assertEqual(status, 301)
+                self.assertEqual(headers.get("location"), new)
+
+    def test_trailing_slash_redirects_to_clean_url(self):
+        status, headers, _b = self._raw_get("/events/")
+        self.assertEqual(status, 301)
+        self.assertEqual(headers.get("location"), "/events")
+
+    def test_no_html_hrefs_in_pages(self):
+        base = Path(__file__).resolve().parent
+        for name in ("index.html", "events.html", "privacy.html", "submissions.html"):
+            text = (base / name).read_text(encoding="utf-8")
+            for href in re.findall(r'href="([^"]+)"', text):
+                target = href.split("#", 1)[0].split("?", 1)[0]
+                self.assertFalse(
+                    target.endswith(".html"),
+                    f"{name} still links to {href!r}",
+                )
+
+
+class ProdModeTests(unittest.TestCase):
+    """With DEMO_MODE off, real submissions are accepted (validation kept)."""
+
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.server = create_server(cls.db, "127.0.0.1", 0, demo_mode=False)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def setUp(self):
+        self.db.clear_rate_limits()
+        self.db.clear_login_failures()
+
+    def _request(self, method, path, payload=None, token=None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, self._parse_body(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, self._parse_body(exc.read())
+
+    @staticmethod
+    def _parse_body(body):
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+
+    def test_status_reports_production_mode(self):
+        status, body = self._request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["demo_mode"])
+
+    def test_membership_accepted_without_test_flag(self):
+        status, body = self._request("POST", "/api/membership", {
+            "mName": "Real Person", "mEmail": "prod-member@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner",
+        })
+        self.assertEqual(status, 201, body)
+
+    def test_contact_accepted_without_test_flag(self):
+        status, body = self._request("POST", "/api/contact", {
+            "cName": "Real Person", "cEmail": "prod-contact@example.com",
+            "cSubject": "General Inquiry", "cMessage": "When do you play?",
+        })
+        self.assertEqual(status, 201, body)
+
+
+# ---------------------------------------------------------------------------
+# Tests - production launch content & optimized images
+# ---------------------------------------------------------------------------
+
+class LaunchReadinessTests(unittest.TestCase):
+    BASE = Path(__file__).resolve().parent
+
+    def _page(self, name):
+        return (self.BASE / name).read_text(encoding="utf-8")
+
+    def test_homepage_scheduling_wording(self):
+        text = self._page("index.html")
+        self.assertIn(
+            "Check our Events calendar for upcoming badminton sessions, "
+            "dates, and times.", text)
+        self.assertIn('href="/events">View Events', text)
+        lowered = text.lower()
+        self.assertNotIn("instagram poll", lowered)
+        self.assertNotIn("members vote", lowered)
+
+    def test_events_page_scheduling_wording(self):
+        text = self._page("events.html")
+        self.assertIn(
+            "Check the calendar below for upcoming badminton sessions and "
+            "the latest schedule updates.", text)
+        lowered = text.lower()
+        self.assertNotIn("how we schedule", lowered)
+        self.assertNotIn("poll", lowered)
+
+    def test_no_outdated_poll_scheduling_anywhere(self):
+        for name in ("index.html", "events.html", "privacy.html",
+                     "submissions.html"):
+            lowered = self._page(name).lower()
+            self.assertNotIn("instagram poll", lowered, name)
+            self.assertNotIn("members vote", lowered, name)
+
+    def test_optimized_images_exist_and_are_smaller(self):
+        pairs = [
+            ("club-logo.png", "images/club-logo.png"),
+            ("group-photo.JPG", "images/group-photo.jpg"),
+            ("Morepicture.jpeg", "images/Morepicture.jpeg"),
+            ("Morepicture (2).jpeg", "images/Morepicture (2).jpeg"),
+            ("Morepicture (3).jpeg", "images/Morepicture (3).jpeg"),
+            ("Morepicture4.jpeg", "images/Morepicture4.jpeg"),
+            ("Morepicture5.jpg", "images/Morepicture5.jpg"),
+            ("dana.jpeg", "images/dana.jpeg"),
+            ("evan.jpeg", "images/evan.jpeg"),
+            ("fan.jpeg", "images/fan.jpeg"),
+            ("khang.jpeg", "images/khang.jpeg"),
+            ("Taolixia.png", "images/Taolixia.png"),
+        ]
+        for original, optimized in pairs:
+            with self.subTest(image=original):
+                orig = self.BASE / original
+                opt = self.BASE / optimized
+                self.assertTrue(orig.is_file(), f"original preserved: {original}")
+                self.assertTrue(opt.is_file(), f"optimized copy: {optimized}")
+                self.assertLess(opt.stat().st_size, orig.stat().st_size)
+
+    def test_pages_reference_optimized_images(self):
+        index = self._page("index.html")
+        self.assertIn("images/group-photo.jpg", index)
+        self.assertIn("images/club-logo.png", index)
+        self.assertIn("images/Morepicture (2).jpeg", index)
+        self.assertIn("images/dana.jpeg", index)
 
 
 if __name__ == "__main__":

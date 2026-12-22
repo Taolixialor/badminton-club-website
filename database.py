@@ -635,19 +635,19 @@ def seed_database(db) -> None:
         {"name": "Khang Nguyen", "role": "Vice President",
          "email": "nguyenkh60@uwosh.edu",
          "bio": "Supports the president in executive duties and club operations.",
-         "photo": "khang.jpeg"},
+         "photo": "images/khang.jpeg"},
         {"name": "Dana Valdez Berber", "role": "Marketing",
          "email": "valdezbeda99@uwosh.edu",
          "bio": "Leads club promotion and social media outreach.",
-         "photo": "dana.jpeg"},
+         "photo": "images/dana.jpeg"},
         {"name": "Evan Kurzeja", "role": "Secretary",
          "email": "kurzejaev13@uwosh.edu",
          "bio": "Handles communications, records, and scheduling.",
-         "photo": "evan.jpeg"},
+         "photo": "images/evan.jpeg"},
         {"name": "Yijun Fan", "role": "Event Coordinator",
          "email": "fanyi97@uwosh.edu",
          "bio": "Plans and coordinates tournaments and social events.",
-         "photo": "fan.jpeg"},
+         "photo": "images/fan.jpeg"},
     ])
 
     db.set_club_info({

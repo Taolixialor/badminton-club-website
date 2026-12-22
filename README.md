@@ -9,8 +9,7 @@ production (via its REST API) and SQLite for local development and tests.
 ## Organizational Problem
 
 Before this project, the Badminton Club UW-Oshkosh relied on ad-hoc
-spreadsheets, email chains, and social-media polls to manage its members and
-schedule sessions. There was no central place for prospective members to
+spreadsheets and email chains to manage its members and schedule sessions. There was no central place for prospective members to
 register, for visitors to send questions, or for the club president to review
 registrations and manage the club calendar from a single dashboard.
 
@@ -103,8 +102,8 @@ Configuration environment variables:
 Open a browser and visit:
 
 * <http://127.0.0.1:8000/> — public homepage
-* <http://127.0.0.1:8000/events.html> — events calendar
-* <http://127.0.0.1:8000/submissions.html> — administrator dashboard (login required)
+* <http://127.0.0.1:8000/events> — events calendar
+* <http://127.0.0.1:8000/admin> — administrator dashboard (login required)
 
 ## How to Initialize Administrator Access Securely
 
@@ -258,7 +257,7 @@ any secret.
 1. With `DEMO_MODE=true`, submit a fictional membership (tick **"This is
    fictional test data"**) using a unique email such as
    `persistence-check-<today>@example.com`.
-2. Open `<site>/submissions.html`, sign in, and confirm the submission is
+2. Open `<site>/admin`, sign in, and confirm the submission is
    listed. Note the totals.
 3. In Render, restart the web service (**Manual Deploy → Restart**, or a new
    deploy). The free instance may also spin down and wake on request.
@@ -273,13 +272,66 @@ any secret.
 
 * **Ephemeral web filesystem** — irrelevant to data now that Supabase is the
   database, but any local file written by the app is still lost on restart.
-* **Cold starts** — free web services sleep after ~15 minutes of inactivity;
-  the first request afterward is slow while the instance restarts.
+* **Cold starts / startup screen** — free web services sleep after ~15
+  minutes of inactivity, and the next visitor sees Render's "waking up"
+  screen while the instance starts. This is a function of the free plan, not
+  the application, and there is no code setting that removes it. Options, in
+  order of effort: (1) accept it — first visit after idle is slow, then fast;
+  (2) keep the service awake with an external uptime pinger hitting
+  `/api/health` every few minutes (consumes the free instance-hours budget,
+  so it may still sleep once that is exhausted); (3) move to a paid
+  always-on instance (not configured — no purchase made).
 * **Supabase free projects pause** after 7 days without database activity;
   restore the project from the Supabase dashboard if the app ever reports
   that its database is unavailable.
 * **No external process** — the app uses Python's `http.server`, which is
   suitable for a classroom demonstration but is not a production web server.
+
+### Clean URLs
+
+Public pages use extension-free URLs (old `.html` URLs 301-redirect):
+
+| URL | Page |
+|-----|------|
+| `/` | Homepage (`index.html`) |
+| `/events` | Events calendar (`events.html`) |
+| `/privacy` | Privacy Policy (`privacy.html`) |
+| `/admin` | Administrator dashboard (`submissions.html`, login required) |
+
+`/index.html`, `/events.html`, `/privacy.html`, and `/submissions.html` each
+permanently redirect to the clean equivalents above, and trailing-slash
+variants (e.g. `/events/`) redirect to the canonical URL.
+
+### Going live with real registrations
+
+`DEMO_MODE` controls demonstration mode. While it is on, a banner is shown
+and membership/contact forms require ticking *"This is fictional test data"*;
+when it is off, the banner and checkbox disappear and real submissions are
+accepted (all validation, rate limiting, and spam protections still apply).
+
+To launch publicly:
+
+1. Club-approved Privacy Policy retention terms (see `privacy.html`).
+2. Run `supabase_migration_security.sql` if you have not already.
+3. Commit, push, and let Render deploy.
+4. In Render, set `DEMO_MODE=false` (and mirror the change in `render.yaml`
+   so a future Blueprint sync doesn't revert it), then restart/redeploy.
+5. Verify `GET /api/status` returns `"demo_mode": false`, submit one real
+   test registration, confirm it in the dashboard, then delete it.
+6. Hand over using `HANDOVER.md` (rotate credentials at transfer time).
+
+Until step 4, keep `DEMO_MODE=true`.
+
+### Performance notes
+
+The HTML pages are small (~100 KB combined). The original photographs in the
+project root are large (~14.3 MB total), so the pages display **optimized
+copies** from `images/` instead (2.0 MB total, same proportions/appearance,
+no cropping): the club logo at 256 px, the hero group photo at 1600 px,
+gallery pictures at 1400 px, and leadership portraits at 480 px. Gallery and
+board photos also load lazily; the hero image loads eagerly as the main
+visual. The full-resolution originals remain in the project root, untouched,
+so re-optimizing at different sizes later is always possible.
 
 ## Known Limitations
 

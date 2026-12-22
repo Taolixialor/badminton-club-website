@@ -105,6 +105,24 @@ SERVABLE_EXTENSIONS = {
 # Suffixes that must never be served, even if their extension looks harmless.
 BLOCKED_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".env", ".py", ".pyc", ".git")
 
+# Clean public URLs mapped to page files:
+#   /           -> index.html      /events  -> events.html
+#   /privacy    -> privacy.html    /admin   -> submissions.html (dashboard)
+CLEAN_PAGE_ROUTES = {
+    "/events": "events.html",
+    "/privacy": "privacy.html",
+    "/admin": "submissions.html",
+}
+
+# Legacy .html URLs permanently redirect to their clean equivalents so old
+# bookmarks/links keep working (301).
+LEGACY_REDIRECTS = {
+    "/index.html": "/",
+    "/events.html": "/events",
+    "/privacy.html": "/privacy",
+    "/submissions.html": "/admin",
+}
+
 # Content-Security-Policy sent with every response. The site needs inline
 # scripts/styles (single-file pages), Google Fonts, and the ui-avatars
 # fallback images used by board photos; everything else stays same-origin.
@@ -765,7 +783,27 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         json_response(self, 404, {"error": "Not found."})
 
     # -- static file serving ----------------------------------------------
+    def _redirect(self, location: str):
+        self.send_response(301)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        add_security_headers(self)
+        self.end_headers()
+
     def serve_static(self, path):
+        # Legacy .html URLs -> clean URLs (permanent redirect).
+        if path in LEGACY_REDIRECTS:
+            return self._redirect(LEGACY_REDIRECTS[path])
+
+        # Trailing-slash variants redirect to the canonical clean URL so
+        # relative assets (images) keep resolving from the site root.
+        if len(path) > 1 and path.endswith("/"):
+            return self._redirect(path.rstrip("/") or "/")
+
+        # Clean page routes.
+        if path in CLEAN_PAGE_ROUTES:
+            path = "/" + CLEAN_PAGE_ROUTES[path]
+
         if path == "/":
             path = "/index.html"
 

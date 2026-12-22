@@ -47,7 +47,7 @@ Verify what's live any time at `https://<your-site>/api/status`
 ## 2. Day-to-day tasks
 
 ### Reviewing registrations and messages
-1. Go to `<your-site>/submissions.html` and sign in (username `owner`).
+1. Go to `<your-site>/admin` and sign in (username `owner`).
 2. **Submissions** tab shows sign-ups and messages, newest first. Totals are
    at the top.
 3. **Delete** removes a single record after a confirmation prompt. Use it for
@@ -121,7 +121,7 @@ Do these steps **together in one sitting** with the outgoing president:
       Store them in the new president's password manager — never in email.
 - [ ] **Club email:** confirm access to `uwobc@outlook.com` has been handed
       over (this is the address in the Privacy Policy and footer).
-- [ ] **Verify:** sign in at `/submissions.html`, submit a flagged fictional
+- [ ] **Verify:** sign in at `/admin`, submit a flagged fictional
       test (`DEMO_MODE=true`), restart the Render service, and confirm the
       test row survived (see README persistence test). Clean up the test row.
 - [ ] **Records:** hand over the latest CSV export and this guide; agree who

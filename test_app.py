@@ -40,6 +40,9 @@ from database import (ALLOWED_ROLES, ALLOWED_SKILL_LEVELS, Database,
                       verify_password)
 from security import LoginGuard, RateLimiter, message_looks_like_spam
 from supabase_db import (SupabaseDatabase, SupabaseError, create_database)
+from wsgi import create_app
+from concurrent.futures import ThreadPoolExecutor
+from wsgiref.util import setup_testing_defaults
 
 
 # ---------------------------------------------------------------------------
@@ -1581,6 +1584,256 @@ class LaunchReadinessTests(unittest.TestCase):
         self.assertIn("images/club-logo.png", index)
         self.assertIn("images/Morepicture (2).jpeg", index)
         self.assertIn("images/dana.jpeg", index)
+
+
+# ---------------------------------------------------------------------------
+# Integration tests - WSGI application (the Gunicorn entry point)
+# ---------------------------------------------------------------------------
+
+class WsgiApiTests(unittest.TestCase):
+    """Exercise the production WSGI callable directly (no socket server)."""
+
+    @classmethod
+    def setUpClass(cls):
+        fd, cls.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        cls.db = Database(cls.db_path)
+        cls.db.create_admin("owner", "test-password-123")
+        # staticmethod prevents function-descriptor binding via instance access.
+        cls.app = staticmethod(create_app(db=cls.db, demo_mode=False))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.close()
+        if os.path.exists(cls.db_path):
+            os.remove(cls.db_path)
+
+    def setUp(self):
+        self.db.clear_rate_limits()
+        self.db.clear_login_failures()
+
+    def _call(self, method, path, payload=None, headers=None, remote="127.0.0.1"):
+        body = json.dumps(payload).encode() if payload is not None else b""
+        environ = {}
+        setup_testing_defaults(environ)
+        environ["REQUEST_METHOD"] = method
+        environ["PATH_INFO"] = path
+        environ["QUERY_STRING"] = ""
+        environ["CONTENT_LENGTH"] = str(len(body))
+        environ["wsgi.input"] = io.BytesIO(body)
+        environ["REMOTE_ADDR"] = remote
+        if payload is not None:
+            environ["CONTENT_TYPE"] = "application/json"
+        for key, value in (headers or {}).items():
+            environ["HTTP_" + key.upper().replace("-", "_")] = value
+        captured = {}
+
+        def start_response(status, response_headers, exc_info=None):
+            captured["status"] = status
+            captured["headers"] = {k.lower(): v for k, v in response_headers}
+
+        chunks = self.app(environ, start_response)
+        raw = b"".join(chunks)
+        status_code = int(captured["status"].split(" ", 1)[0])
+        return status_code, captured["headers"], raw
+
+    @staticmethod
+    def _json(raw):
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def test_health_and_status(self):
+        status, _h, raw = self._call("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(self._json(raw)["status"], "ok")
+        status, _h, raw = self._call("GET", "/api/status")
+        self.assertEqual(status, 200)
+        body = self._json(raw)
+        self.assertEqual(body["database"], "sqlite")
+        self.assertFalse(body["demo_mode"])
+
+    def test_create_app_initializes_admin_from_env(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            env = {"DATABASE_PATH": path,
+                   "ADMIN_PASSWORD": "factory-created-pass",
+                   "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": ""}
+            with mock.patch.dict(os.environ, env):
+                app = create_app()  # internally creates DB + initial admin
+            check = Database(path)
+            try:
+                self.assertIsNotNone(
+                    check.authenticate("owner", "factory-created-pass"))
+            finally:
+                check.close()
+                app.db.close()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_static_clean_url_and_redirect(self):
+        status, _h, raw = self._call("GET", "/events")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Badminton Schedule", raw)
+        status, headers, _b = self._call("GET", "/events.html")
+        self.assertEqual(status, 301)
+        self.assertEqual(headers.get("location"), "/events")
+        status, headers, _b = self._call("GET", "/images/club-logo.png")
+        self.assertEqual(status, 200)
+        self.assertIn("image/png", headers.get("content-type", ""))
+
+    def test_membership_flow(self):
+        payload = {"mName": "WSGI User", "mEmail": "wsgi@example.com",
+                   "mRole": "UWO Student", "mLevel": "Beginner"}
+        status, _h, _b = self._call("POST", "/api/membership", payload)
+        self.assertEqual(status, 201)
+        status, _h, _b = self._call("POST", "/api/membership", payload)
+        self.assertEqual(status, 409)
+
+    def test_cookie_auth_and_csrf(self):
+        status, headers, raw = self._call("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        self.assertEqual(status, 200)
+        set_cookie = headers.get("set-cookie", "")
+        self.assertIn("admin_session=", set_cookie)
+        self.assertIn("httponly", set_cookie.lower())
+        cookie = set_cookie.split(";", 1)[0]
+        status, _h, _b = self._call("GET", "/api/admin/submissions",
+                                    headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        event = {"name": "WSGI Event", "event_date": "2027-05-01",
+                 "start_time": "5:00 PM"}
+        status, _h, _b = self._call("POST", "/api/admin/events", event,
+                                    headers={"Cookie": cookie})
+        self.assertEqual(status, 403)  # missing CSRF header
+        status, _h, _b = self._call(
+            "POST", "/api/admin/events", event,
+            headers={"Cookie": cookie, "X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(status, 201)
+
+    def test_oversized_body_rejected_413(self):
+        status, _h, raw = self._call("POST", "/api/contact", {
+            "cName": "Big", "cEmail": "big-wsgi@example.com",
+            "cSubject": "Other", "cMessage": "x" * 70000,
+        })
+        self.assertEqual(status, 413)
+
+    def test_secure_cookie_uses_trusted_last_proto_hop(self):
+        payload = {"username": "owner", "password": "test-password-123"}
+        # Trusted (last) hop says https -> Secure cookie set.
+        _s, headers, _b = self._call(
+            "POST", "/api/admin/login", payload,
+            headers={"X-Forwarded-Proto": "http, https"})
+        self.assertIn("secure", headers.get("set-cookie", "").lower())
+        # Client-spoofed first entry must not force Secure off/on: last hop wins.
+        _s, headers, _b = self._call(
+            "POST", "/api/admin/login", payload,
+            headers={"X-Forwarded-Proto": "https, http"})
+        self.assertNotIn("secure", headers.get("set-cookie", "").lower())
+
+    def test_bearer_auth_still_works(self):
+        status, _h, raw = self._call("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123",
+        })
+        token = self._json(raw)["token"]
+        status, _h, _b = self._call(
+            "GET", "/api/admin/submissions",
+            headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+
+    def test_concurrent_reads(self):
+        def fetch(i):
+            path = "/api/events" if i % 2 == 0 else "/api/health"
+            status, _h, _b = self._call("GET", path)
+            return status
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(fetch, range(24)))
+        self.assertTrue(all(s == 200 for s in results))
+
+    def test_concurrent_memberships_distinct_ips(self):
+        def register(i):
+            payload = {"mName": f"User {i}", "mEmail": f"conc{i}@example.com",
+                       "mRole": "UWO Student", "mLevel": "Beginner"}
+            status, _h, _b = self._call("POST", "/api/membership", payload,
+                                        remote=f"203.0.113.{i + 1}")
+            return status
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(register, range(8)))
+        self.assertTrue(all(s == 201 for s in results))
+
+
+class WsgiSupabaseTests(unittest.TestCase):
+    """WSGI app over (fake) Supabase: demo gate, persistence, 503 handling."""
+
+    def setUp(self):
+        self.fake = FakePostgrest(expected_key="test-secret")
+        self.db = SupabaseDatabase("https://example.supabase.co", "test-secret",
+                                   opener=self.fake)
+        self.db.create_admin("owner", "test-password-123")
+        self.app = create_app(db=self.db, demo_mode=True)
+
+    def _call(self, method, path, payload=None, headers=None):
+        body = json.dumps(payload).encode() if payload is not None else b""
+        environ = {}
+        setup_testing_defaults(environ)
+        environ["REQUEST_METHOD"] = method
+        environ["PATH_INFO"] = path
+        environ["QUERY_STRING"] = ""
+        environ["CONTENT_LENGTH"] = str(len(body))
+        environ["wsgi.input"] = io.BytesIO(body)
+        environ["REMOTE_ADDR"] = "127.0.0.1"
+        if payload is not None:
+            environ["CONTENT_TYPE"] = "application/json"
+        for key, value in (headers or {}).items():
+            environ["HTTP_" + key.upper().replace("-", "_")] = value
+        captured = {}
+
+        def start_response(status, response_headers, exc_info=None):
+            captured["status"] = status
+            captured["headers"] = {k.lower(): v for k, v in response_headers}
+
+        raw = b"".join(self.app(environ, start_response))
+        return int(captured["status"].split(" ", 1)[0]), captured["headers"], raw
+
+    def test_demo_gate_and_status_on_supabase(self):
+        status, _h, raw = self._call("GET", "/api/status")
+        self.assertEqual(status, 200)
+        body = json.loads(raw.decode())
+        self.assertEqual(body["database"], "supabase")
+        self.assertTrue(body["demo_mode"])
+        status, _h, _b = self._call("POST", "/api/membership", {
+            "mName": "Real", "mEmail": "real-wsgi@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner",
+        })
+        self.assertEqual(status, 403)
+        status, _h, _b = self._call("POST", "/api/membership", {
+            "mName": "Test", "mEmail": "test-wsgi@example.com",
+            "mRole": "UWO Student", "mLevel": "Beginner", "test_submission": "yes",
+        })
+        self.assertEqual(status, 201)
+
+    def test_database_unavailable_returns_503_json(self):
+        self.fake.fail = True
+        try:
+            status, _h, raw = self._call("GET", "/api/events")
+            self.assertEqual(status, 503)
+            self.assertIn(b"unavailable", raw.lower())
+            self.assertNotIn(b"test-secret", raw)
+        finally:
+            self.fake.fail = False
+
+
+class GunicornAvailabilityTests(unittest.TestCase):
+    def test_gunicorn_wsgi_loader_importable(self):
+        try:
+            from gunicorn.app.wsgiapp import WSGIApplication
+        except Exception as exc:  # e.g. Windows: no fcntl/POSIX
+            self.skipTest(f"gunicorn unavailable on this platform: {exc}")
+        self.assertTrue(callable(WSGIApplication))
 
 
 if __name__ == "__main__":

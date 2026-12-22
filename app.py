@@ -343,8 +343,12 @@ class BadmintonHandler(BaseHTTPRequestHandler):
 
     # -- authentication ----------------------------------------------------
     def _is_https(self) -> bool:
-        proto = (self.headers.get("X-Forwarded-Proto", "") or "").split(",")[0].strip().lower()
-        return proto == "https"
+        # Trust the LAST X-Forwarded-Proto hop (appended by Render's proxy);
+        # earlier entries are client-supplied and spoofable.
+        parts = [p.strip().lower()
+                 for p in (self.headers.get("X-Forwarded-Proto", "") or "").split(",")
+                 if p.strip()]
+        return bool(parts) and parts[-1] == "https"
 
     def _session_cookie_header(self, token: str, max_age: int) -> str:
         parts = [

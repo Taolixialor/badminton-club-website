@@ -50,10 +50,10 @@ This application solves that problem by providing:
 
 ## Technologies Used
 
-The application intentionally uses only the **Python standard library** and
-plain HTML/CSS/JavaScript — no third-party frameworks or packages:
+The application uses the Python standard library plus Gunicorn (production
+server only) and plain HTML/CSS/JavaScript — no web frameworks:
 
-* `http.server` — HTTP server and request handling
+* `http.server` — local development server; Gunicorn serves the same handler via WSGI (`wsgi.py`) in production
 * `sqlite3` — local development/test database
 * `urllib.request` — Supabase PostgREST REST API client (no `supabase-py`)
 * `json` — API request/response encoding
@@ -187,6 +187,9 @@ The tests cover:
 * Supabase integration (against an in-memory fake PostgREST transport: CRUD,
   duplicate handling, hashed sessions, unavailable-database errors, and
   backend selection — no network or Supabase account needed).
+* WSGI/Gunicorn entry point: same flows over the WSGI callable, concurrent
+  requests, cookie/CSRF auth, clean URLs/redirects, and 503 handling
+  (Gunicorn itself is tested on Linux/Render — it requires POSIX).
 
 To test manually from a second browser or device on the same machine, run the
 server with `--host 0.0.0.0`, then visit `http://<your-local-ip>:8000`.
@@ -244,8 +247,8 @@ and refuses to start rather than silently falling back to temporary storage.
 2. In Render, create a new **Web Service** and connect the repository, or use
    the `render.yaml` Blueprint.
 3. Deploy. The configured commands are:
-   * **Build:** `python -m compileall app.py database.py security.py supabase_db.py`
-   * **Start:** `python app.py --host 0.0.0.0 --port $PORT`
+   * **Build:** `python -m compileall app.py database.py security.py supabase_db.py wsgi.py`
+   * **Start:** `gunicorn wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 --access-logfile - --error-logfile -`
 
 The site will then be available at your `*.onrender.com` URL (Render provides
 HTTPS automatically). Confirm the backend with `GET /api/status`, which
@@ -284,8 +287,9 @@ any secret.
 * **Supabase free projects pause** after 7 days without database activity;
   restore the project from the Supabase dashboard if the app ever reports
   that its database is unavailable.
-* **No external process** — the app uses Python's `http.server`, which is
-  suitable for a classroom demonstration but is not a production web server.
+* **No external process** — the app formerly used Python's `http.server`;
+  production now runs under **Gunicorn** (see below), while `http.server`
+  remains only for local Windows development via `python app.py`.
 
 ### Clean URLs
 
@@ -333,14 +337,66 @@ board photos also load lazily; the hero image loads eagerly as the main
 visual. The full-resolution originals remain in the project root, untouched,
 so re-optimizing at different sizes later is always possible.
 
+### Production server (Gunicorn / WSGI)
+
+Production runs **Gunicorn** (Linux) serving `wsgi:application`. The WSGI
+layer (`wsgi.py`) reuses the exact request-handling code in `app.py` — one
+implementation of routing, auth, CSRF, rate limiting, clean URLs, and static
+files serves both stacks, so behavior is identical. `app.py` remains the
+local-development server (`python app.py`, Windows-friendly) and hosts the
+management commands (`--seed`, `--reset-admin-password`); `python wsgi.py`
+also runs the same WSGI app locally via `wsgiref` for parity checks. The
+only added dependency is Gunicorn itself (`requirements.txt`); the
+application logic remains standard-library only.
+
+**Preview before switching production (two safe options):**
+
+1. **GitHub Actions (recommended first step):** push the
+   `production-server-upgrade` branch — the workflow in
+   `.github/workflows/gunicorn-smoke.yml` boots Gunicorn on an Ubuntu runner,
+   runs the full test suite, and smoke-tests health/status/clean-URL/redirect/
+   cookie-login against an isolated temporary SQLite database. Green Actions
+   = the Linux stack works.
+2. **Separate Render preview service:** create a *second* free web service
+   from the same branch with the Gunicorn start command, `DEMO_MODE=true`, a
+   **preview-only** `ADMIN_PASSWORD`, and **no `SUPABASE_URL` /
+   `SUPABASE_SECRET_KEY` variables at all** — it will use its own ephemeral
+   SQLite database, fully isolated from the live Supabase project and live
+   credentials. Verify `/api/status`, `/events`, login, and events there,
+   then delete the preview service. Never point a preview at the production
+   database.
+
+**Rollback (tested procedure):** in Render, redeploy the previous commit
+(Deploys tab → rollback), or simply change the service start command back to
+`python app.py --host 0.0.0.0 --port $PORT` and redeploy — `app.py` is
+unchanged and fully functional. Database changes from the WSGI migration are
+additive tables only, which the old code ignores, so rollback needs no
+database changes and loses no records.
+
+**Full backup & restore (beyond CSV):** CSV exports (dashboard button)
+cover memberships/messages for quick recovery. For a complete database
+backup, use `pg_dump` from a trusted machine with PostgreSQL tools installed:
+
+```bash
+pg_dump "<SUPABASE_CONNECTION_URI>" --no-owner --no-privileges -f badminton-backup.sql
+```
+
+Get the connection URI (pooler) from Supabase **Settings → Database**, treat
+it as a secret, and store the dump encrypted/private — **never commit it**
+(`*.sql` dumps and `*.csv` are gitignored; keep them out of GitHub). To
+restore: create/select the target project, run `supabase_setup.sql`, then
+`psql "<TARGET_URI>" < badminton-backup.sql`, point Render's env vars at the
+target, redeploy, and verify `/api/status` plus row counts in Table Editor.
+Do a backup before migrations, credential rotations, and leadership
+transfers.
+
 ## Known Limitations
 
-* The server is a **classroom demonstration server**, not a production-ready
-  internet server. It does not provide TLS (Render adds HTTPS in front of it)
-  or hardened request handling. Replacing `http.server` with a production
-  WSGI server (e.g. gunicorn) would require adding a third-party dependency
-  and refactoring the handler into a WSGI app — deliberately not done, to
-  preserve this project's standard-library-only constraint.
+* Locally the app can run on Python's demonstration-grade `http.server`
+  (`python app.py`); production runs under **Gunicorn** serving the same
+  handler code through `wsgi.py` (1 worker × 8 threads — sized for Render's
+  free memory; raise `--workers` only on larger instances). Render adds
+  TLS/HTTPS in front of it.
 * Rate limiting and login lockout counters are stored in the database, so
   they survive restarts, but they are still coarse per-IP controls (the
   trusted client IP is the **last** `X-Forwarded-For` hop appended by
@@ -400,7 +456,8 @@ notices appear under both forms. Future presidents: see
 
 ```
 badminton-club-website/
-├── app.py            # HTTP server, API routing, admin initialization
+├── app.py            # HTTP server (local), API routing, admin initialization
+├── wsgi.py           # WSGI entry point (Gunicorn in production)
 ├── database.py       # SQLite database (local/tests), validation, auth
 ├── supabase_db.py    # Supabase/PostgREST database (production)
 ├── supabase_setup.sql# Supabase schema, indexes, RLS setup (fresh installs)

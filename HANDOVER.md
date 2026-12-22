@@ -21,7 +21,7 @@ records. It assumes no prior experience with the systems involved.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Public website | Render Web Service (`*.onrender.com`) | Serves the pages and the Python API |
+| Public website | Render Web Service (`*.onrender.com`) | Serves the pages and API via **Gunicorn** (`wsgi:application`); local Windows testing uses `python app.py` |
 | Database | Supabase PostgreSQL | Memberships, messages, events, admin account, sessions, activity log |
 | Source code | GitHub repository (`main` branch) | Everything needed to rebuild the site |
 | Local development | SQLite (`badminton_club.db`) | Used only on a personal computer / in tests — **not** in production |
@@ -87,6 +87,33 @@ Editor (idempotent — recreates anything missing without deleting rows), then
 re-import CSVs via Table Editor → *Insert → Import data*. Recreate events
 from the dashboard.
 
+**Complete database backup (beyond CSVs):** CSV exports cover memberships
+and messages only. For a full backup (all tables incl. events, admins,
+sessions, and logs), run `pg_dump` from a trusted machine with PostgreSQL
+tools installed:
+
+```bash
+pg_dump "<SUPABASE_CONNECTION_URI>" --no-owner --no-privileges -f badminton-backup.sql
+```
+
+Get the connection URI from Supabase **Settings → Database** (treat it like a
+password), store the dump encrypted in private club storage — **never commit
+it to GitHub** — and take one before migrations, credential rotations, and
+leadership transfers. To restore: run `supabase_setup.sql` on the target
+project, then `psql "<TARGET_URI>" < badminton-backup.sql`, point Render's
+env vars at the target, redeploy, and verify `/api/status` plus row counts.
+
+**Rollback (if a deploy misbehaves):** in Render's Deploys tab, redeploy the
+previous commit — or simply change the start command back to
+`python app.py --host 0.0.0.0 --port $PORT` and redeploy. `app.py` (the
+`http.server` path) is unchanged and fully functional, and database changes
+from recent work are additive tables the old code ignores, so rollback
+needs no database changes and loses no records. Preview future server
+changes first on GitHub Actions (`.github/workflows/gunicorn-smoke.yml`) or
+on a separate Render service with `DEMO_MODE=true`, a preview-only admin
+password, and **no Supabase variables** (isolated ephemeral database) —
+never preview against the live database or live credentials (see README).
+
 **If Render is unavailable:** the code is on GitHub; create a new Web Service
 from the same repo/`render.yaml`, copy the environment variables across, and
 deploy. Data is safe in Supabase.
@@ -134,11 +161,11 @@ Do these steps **together in one sitting** with the outgoing president:
   Supabase**, which is how the app is built. No paid disk is configured.
 - **Supabase free project:** pauses after 7 days without activity; restore
   from the dashboard. Database size/egress limits are generous for a club.
-- **`http.server`:** a demonstration-grade server provided by the Python
-  standard library (kept deliberately for the capstone's no-new-dependencies
-  rule). It is adequate for club traffic behind Render's HTTPS, but it is
-  not a hardened production server — the app compensates with rate limiting,
-  login lockout, and header protections.
+- **Production server:** Render runs **Gunicorn** (`wsgi:application`,
+  1 worker × 8 threads on the free instance). The standard-library
+  `http.server` path (`python app.py`) remains for local Windows testing
+  and management commands only. Gunicorn requires Linux — it cannot run on
+  Windows, so preview server changes on Render or a Linux machine.
 - **In-memory vs database counters:** rate limits and login lockouts are
   stored in Supabase, so they survive restarts.
 

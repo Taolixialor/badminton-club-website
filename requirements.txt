@@ -1,5 +1,8 @@
-# The Badminton Club UW-Oshkosh application uses only the Python standard
-# library (http.server, sqlite3, urllib.request, json, datetime, pathlib,
-# secrets, hashlib, hmac, re, argparse, threading, unittest). Supabase is
-# accessed through its REST API with urllib -- no supabase-py or any other
-# third-party package is required. This file is intentionally empty.
+# Production server (Linux/Render). Local Windows development uses
+# `python app.py` / `python wsgi.py` and needs no packages.
+gunicorn==27.0.1
+# The application itself uses only the Python standard library
+# (http.server, sqlite3, urllib.request for the Supabase REST API, json,
+# datetime, pathlib, secrets, hashlib, hmac, re, argparse, threading,
+# unittest). Gunicorn is the sole runtime dependency, used to serve the
+# WSGI application in production.

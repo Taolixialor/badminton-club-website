@@ -3,8 +3,8 @@ services:
     name: badminton-club-uwo
     runtime: python
     plan: free
-    buildCommand: python -m compileall app.py database.py security.py supabase_db.py
-    startCommand: python app.py --host 0.0.0.0 --port $PORT
+    buildCommand: pip install -r requirements.txt && python -m compileall app.py database.py security.py supabase_db.py wsgi.py
+    startCommand: gunicorn wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 --access-logfile - --error-logfile -
     envVars:
       - key: ADMIN_PASSWORD
         sync: false

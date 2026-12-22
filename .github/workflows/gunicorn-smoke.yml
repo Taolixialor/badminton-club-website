@@ -1,0 +1,61 @@
+name: Gunicorn smoke test (Linux)
+
+# Runs on Ubuntu to verify the production Gunicorn/WSGI stack that cannot
+# run on the Windows development machine (Gunicorn requires POSIX).
+on:
+  push:
+    branches: [production-server-upgrade]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies (Gunicorn only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run full test suite
+        run: python -m unittest test_app
+
+      - name: Validate Gunicorn configuration
+        run: gunicorn --check-config wsgi:application --bind 127.0.0.1:18000 --workers 1 --threads 8
+
+      - name: Boot Gunicorn and smoke test (isolated SQLite database)
+        env:
+          # Isolated test database + throwaway credentials: never point CI
+          # at the live Supabase project.
+          ADMIN_PASSWORD: ci-test-password-123
+          DEMO_MODE: "true"
+          DATABASE_PATH: /tmp/ci-test.db
+        run: |
+          gunicorn wsgi:application --bind 127.0.0.1:18000 --workers 1 --threads 4 --timeout 120 &
+          echo $! > /tmp/gunicorn.pid
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:18000/api/health > /dev/null; then break; fi
+            sleep 1
+          done
+          echo "--- /api/status ---"
+          curl -fs http://127.0.0.1:18000/api/status
+          echo ""
+          echo "--- clean URL + redirect checks ---"
+          curl -fs http://127.0.0.1:18000/events -o /dev/null -w "GET /events -> %{http_code}\n"
+          code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18000/events.html)
+          echo "GET /events.html -> $code (expect 301)"
+          test "$code" = "301"
+          echo "--- login sets HttpOnly cookie ---"
+          curl -s -i -X POST http://127.0.0.1:18000/api/admin/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"owner","password":"ci-test-password-123"}' \
+            | grep -i "set-cookie: admin_session=" | grep -qi "httponly"
+          echo "Gunicorn smoke test passed"
+          kill "$(cat /tmp/gunicorn.pid)"

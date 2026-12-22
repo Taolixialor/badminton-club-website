@@ -24,6 +24,7 @@ import hmac
 import re
 import secrets
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 
 # ---------------------------------------------------------------------------
@@ -163,6 +164,34 @@ def validate_event_date(date_str) -> tuple[bool, str]:
 # Database
 # ---------------------------------------------------------------------------
 
+class _CursorResult:
+    """Materialized result of a query (rows + rowcount + lastrowid).
+
+    Duck-types the parts of ``sqlite3.Cursor`` this module uses, so callers
+    can ``fetchone()``/``fetchall()``/iterate without holding a live cursor
+    on the shared connection.
+    """
+
+    def __init__(self, rows, rowcount, lastrowid):
+        self._rows = rows
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+        self._index = 0
+
+    def fetchone(self):
+        if self._index >= len(self._rows):
+            return None
+        row = self._rows[self._index]
+        self._index += 1
+        return row
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
 class Database:
     """Thin wrapper around a SQLite connection with application methods."""
 
@@ -170,10 +199,28 @@ class Database:
 
     def __init__(self, path: str = DB_FILENAME):
         self.path = path
+        self._lock = threading.RLock()
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
+        self._execute("PRAGMA foreign_keys = ON")
         self.init_schema()
+
+
+    def _execute(self, sql, params=()):
+        """Execute SQL under a lock and materialize rows before releasing it.
+
+        Returning an in-memory result (instead of a live cursor) makes the
+        shared connection safe for concurrent use by threaded servers:
+        no cursor is ever touched by two threads at once.
+        """
+        with self._lock:
+            cursor = self.conn.execute(sql, params)
+            rows = cursor.fetchall()
+            return _CursorResult(rows, cursor.rowcount, cursor.lastrowid)
+
+    def _commit(self):
+        with self._lock:
+            self.conn.commit()
 
     # -- schema ------------------------------------------------------------
     def init_schema(self) -> None:
@@ -262,19 +309,19 @@ class Database:
             );
             """
         )
-        self.conn.commit()
+        self._commit()
 
     def close(self) -> None:
         self.conn.close()
 
     def ping(self) -> bool:
         """Return True if the database answers a trivial query."""
-        self.conn.execute("SELECT 1").fetchone()
+        self._execute("SELECT 1").fetchone()
         return True
 
     # -- memberships -------------------------------------------------------
     def email_registered(self, email: str) -> bool:
-        cur = self.conn.execute(
+        cur = self._execute(
             "SELECT 1 FROM memberships WHERE email = ?", (email.strip().lower(),)
         )
         return cur.fetchone() is not None
@@ -284,22 +331,22 @@ class Database:
         email = email.strip().lower()
         if self.email_registered(email):
             raise ValueError("This email is already registered as a member.")
-        cur = self.conn.execute(
+        cur = self._execute(
             "INSERT INTO memberships (name, email, role, skill_level, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
             (name.strip(), email, role, skill_level, utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     # -- messages ----------------------------------------------------------
     def add_message(self, name, email, subject, message) -> int:
-        cur = self.conn.execute(
+        cur = self._execute(
             "INSERT INTO messages (name, email, subject, message, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
             (name.strip(), email.strip().lower(), subject, message.strip(), utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     # -- submissions (combined view for the admin) -------------------------
@@ -317,7 +364,7 @@ class Database:
                     "skill_level": r["skill_level"],
                 },
             }
-            for r in self.conn.execute(
+            for r in self._execute(
                 "SELECT id, name, email, role, skill_level, created_at "
                 "FROM memberships ORDER BY created_at DESC"
             )
@@ -334,7 +381,7 @@ class Database:
                     "message": r["message"],
                 },
             }
-            for r in self.conn.execute(
+            for r in self._execute(
                 "SELECT id, name, email, subject, message, created_at "
                 "FROM messages ORDER BY created_at DESC"
             )
@@ -345,35 +392,35 @@ class Database:
 
     def submission_totals(self) -> dict:
         """Return counts of memberships and contact messages."""
-        m = self.conn.execute("SELECT COUNT(*) FROM memberships").fetchone()[0]
-        c = self.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        m = self._execute("SELECT COUNT(*) FROM memberships").fetchone()[0]
+        c = self._execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         return {"memberships": m, "messages": c, "total": m + c}
 
     # -- submission deletion (admin only; enforced by the HTTP layer) -------
     def delete_membership(self, membership_id) -> bool:
-        cur = self.conn.execute(
+        cur = self._execute(
             "DELETE FROM memberships WHERE id = ?", (int(membership_id),)
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def delete_message(self, message_id) -> bool:
-        cur = self.conn.execute(
+        cur = self._execute(
             "DELETE FROM messages WHERE id = ?", (int(message_id),)
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     # -- events ------------------------------------------------------------
     def list_events(self) -> list[dict]:
-        rows = self.conn.execute(
+        rows = self._execute(
             "SELECT id, name, event_date, start_time, end_time, location, "
             "description, created_at FROM events ORDER BY event_date ASC"
         ).fetchall()
         return [dict(r) for r in rows]
 
     def get_event(self, event_id: int) -> dict | None:
-        r = self.conn.execute(
+        r = self._execute(
             "SELECT id, name, event_date, start_time, end_time, location, "
             "description, created_at FROM events WHERE id = ?",
             (event_id,),
@@ -381,73 +428,73 @@ class Database:
         return dict(r) if r else None
 
     def add_event(self, name, event_date, start_time, end_time, location, description) -> int:
-        cur = self.conn.execute(
+        cur = self._execute(
             "INSERT INTO events (name, event_date, start_time, end_time, location, "
             "description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (name.strip(), event_date, start_time.strip(), end_time or "",
              location or "", description or "", utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_event(self, event_id, name, event_date, start_time, end_time,
                      location, description) -> bool:
-        cur = self.conn.execute(
+        cur = self._execute(
             "UPDATE events SET name = ?, event_date = ?, start_time = ?, "
             "end_time = ?, location = ?, description = ? WHERE id = ?",
             (name.strip(), event_date, start_time.strip(), end_time or "",
              location or "", description or "", event_id),
         )
-        self.conn.commit()
+        self._commit()
         return cur.rowcount > 0
 
     def delete_event(self, event_id) -> bool:
-        cur = self.conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
-        self.conn.commit()
+        cur = self._execute("DELETE FROM events WHERE id = ?", (event_id,))
+        self._commit()
         return cur.rowcount > 0
 
     # -- board members -----------------------------------------------------
     def list_board_members(self) -> list[dict]:
-        rows = self.conn.execute(
+        rows = self._execute(
             "SELECT id, name, role, email, bio, photo FROM board_members ORDER BY id"
         ).fetchall()
         return [dict(r) for r in rows]
 
     def replace_board_members(self, members: list[dict]) -> None:
         """Replace the entire executive board with *members*."""
-        self.conn.execute("DELETE FROM board_members")
+        self._execute("DELETE FROM board_members")
         for m in members:
-            self.conn.execute(
+            self._execute(
                 "INSERT INTO board_members (name, role, email, bio, photo) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (m.get("name", ""), m.get("role", ""), m.get("email", ""),
                  m.get("bio", ""), m.get("photo", "")),
             )
-        self.conn.commit()
+        self._commit()
 
     # -- club info ---------------------------------------------------------
     def get_club_info(self) -> dict:
-        rows = self.conn.execute("SELECT key, value FROM club_info").fetchall()
+        rows = self._execute("SELECT key, value FROM club_info").fetchall()
         return {r["key"]: r["value"] for r in rows}
 
     def set_club_info(self, data: dict) -> None:
         for key, value in data.items():
-            self.conn.execute(
+            self._execute(
                 "INSERT INTO club_info (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
-        self.conn.commit()
+        self._commit()
 
     # -- admin authentication ---------------------------------------------
     def get_admin(self, username: str) -> sqlite3.Row | None:
-        return self.conn.execute(
+        return self._execute(
             "SELECT id, username, password_hash, salt FROM admins WHERE username = ?",
             (username,),
         ).fetchone()
 
     def get_admin_by_id(self, admin_id):
-        return self.conn.execute(
+        return self._execute(
             "SELECT id, username, password_hash, salt FROM admins WHERE id = ?",
             (int(admin_id),),
         ).fetchone()
@@ -457,12 +504,12 @@ class Database:
         if not ok:
             raise ValueError(msg)
         salt, pwd_hash = hash_password(password)
-        cur = self.conn.execute(
+        cur = self._execute(
             "INSERT INTO admins (username, password_hash, salt, created_at) "
             "VALUES (?, ?, ?, ?)",
             (username, pwd_hash, salt, utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def update_admin_password(self, username: str, password: str) -> bool:
@@ -471,20 +518,20 @@ class Database:
         if not ok:
             raise ValueError(msg)
         salt, pwd_hash = hash_password(password)
-        cur = self.conn.execute(
+        cur = self._execute(
             "UPDATE admins SET password_hash = ?, salt = ? WHERE username = ?",
             (pwd_hash, salt, username),
         )
         if cur.rowcount <= 0:
-            self.conn.commit()
+            self._commit()
             return False
         # Revoke every existing session for this admin (e.g. after a reset).
-        self.conn.execute(
+        self._execute(
             "DELETE FROM sessions WHERE admin_id = "
             "(SELECT id FROM admins WHERE username = ?)",
             (username,),
         )
-        self.conn.commit()
+        self._commit()
         return True
 
     def authenticate(self, username: str, password: str) -> sqlite3.Row | None:
@@ -501,11 +548,11 @@ class Database:
         token = new_session_token()
         expires = (datetime.now(timezone.utc)
                    + timedelta(hours=SESSION_LIFETIME_HOURS)).isoformat()
-        self.conn.execute(
+        self._execute(
             "INSERT INTO sessions (token, admin_id, expires_at) VALUES (?, ?, ?)",
             (token, admin_id, expires),
         )
-        self.conn.commit()
+        self._commit()
         self._purge_expired_sessions()
         return token
 
@@ -513,7 +560,7 @@ class Database:
         """Return the admin id for a valid, non-expired token, else None."""
         if not token:
             return None
-        row = self.conn.execute(
+        row = self._execute(
             "SELECT admin_id, expires_at FROM sessions WHERE token = ?", (token,)
         ).fetchone()
         if row is None:
@@ -528,13 +575,13 @@ class Database:
         return row["admin_id"]
 
     def delete_session(self, token: str) -> None:
-        self.conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-        self.conn.commit()
+        self._execute("DELETE FROM sessions WHERE token = ?", (token,))
+        self._commit()
 
     def _purge_expired_sessions(self) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-        self.conn.commit()
+        self._execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+        self._commit()
 
     # -- persistent rate limiting & login-attempt tracking -----------------
     # Counters live in the database (not process memory), so limits and
@@ -549,70 +596,70 @@ class Database:
                          window_seconds: float) -> bool:
         """Record a hit for *key*; return False if the limit is exceeded."""
         cutoff = self._cutoff_iso(window_seconds)
-        self.conn.execute("DELETE FROM rate_limit_hits WHERE hit_at <= ?", (cutoff,))
-        count = self.conn.execute(
+        self._execute("DELETE FROM rate_limit_hits WHERE hit_at <= ?", (cutoff,))
+        count = self._execute(
             "SELECT COUNT(*) FROM rate_limit_hits "
             "WHERE limiter_key = ? AND hit_at > ?",
             (key, cutoff),
         ).fetchone()[0]
         if count >= max_requests:
-            self.conn.commit()
+            self._commit()
             return False
-        self.conn.execute(
+        self._execute(
             "INSERT INTO rate_limit_hits (limiter_key, hit_at) VALUES (?, ?)",
             (key, utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
         return True
 
     def record_login_failure(self, key: str) -> None:
-        self.conn.execute(
+        self._execute(
             "INSERT INTO login_attempts (limiter_key, attempted_at) VALUES (?, ?)",
             (key, utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
 
     def login_is_locked(self, key: str, max_attempts: int,
                         lockout_seconds: float) -> bool:
         cutoff = self._cutoff_iso(lockout_seconds)
-        self.conn.execute(
+        self._execute(
             "DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
-        count = self.conn.execute(
+        count = self._execute(
             "SELECT COUNT(*) FROM login_attempts "
             "WHERE limiter_key = ? AND attempted_at > ?",
             (key, cutoff),
         ).fetchone()[0]
-        self.conn.commit()
+        self._commit()
         return count >= max_attempts
 
     def reset_login_failures(self, key: str) -> None:
-        self.conn.execute(
+        self._execute(
             "DELETE FROM login_attempts WHERE limiter_key = ?", (key,))
-        self.conn.commit()
+        self._commit()
 
     def clear_rate_limits(self) -> None:
         """Remove all rate-limit hits (used by tests)."""
-        self.conn.execute("DELETE FROM rate_limit_hits")
-        self.conn.commit()
+        self._execute("DELETE FROM rate_limit_hits")
+        self._commit()
 
     def clear_login_failures(self) -> None:
         """Remove all recorded login failures (used by tests)."""
-        self.conn.execute("DELETE FROM login_attempts")
-        self.conn.commit()
+        self._execute("DELETE FROM login_attempts")
+        self._commit()
 
     # -- admin activity log --------------------------------------------------
     def log_admin_activity(self, admin_username: str, action: str,
                            target: str = "") -> None:
         """Record an admin action (never includes submission contents)."""
-        self.conn.execute(
+        self._execute(
             "INSERT INTO admin_activity_log (admin_username, action, target, created_at) "
             "VALUES (?, ?, ?, ?)",
             (admin_username, action, target or "", utcnow_iso()),
         )
-        self.conn.commit()
+        self._commit()
 
     def list_admin_activity(self, limit: int = 100) -> list[dict]:
-        rows = self.conn.execute(
+        rows = self._execute(
             "SELECT id, admin_username, action, target, created_at "
             "FROM admin_activity_log ORDER BY created_at DESC LIMIT ?",
             (int(limit),),

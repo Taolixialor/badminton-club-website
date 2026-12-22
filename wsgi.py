@@ -130,6 +130,9 @@ def _dispatch(state, environ, start_response):
     handler = _build_handler(state, environ, body)
     routes = {
         "GET": handler.do_GET,
+        # HEAD runs the identical GET logic (auth included); the handler
+        # suppresses body writes, so only status/headers are returned.
+        "HEAD": handler.do_HEAD,
         "POST": handler.do_POST,
         "PUT": handler.do_PUT,
         "DELETE": handler.do_DELETE,

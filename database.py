@@ -594,23 +594,29 @@ class Database:
 
     def rate_limit_allow(self, key: str, max_requests: int,
                          window_seconds: float) -> bool:
-        """Record a hit for *key*; return False if the limit is exceeded."""
+        """Record a hit for *key*; return False if the limit is exceeded.
+
+        The purge/count/insert sequence runs under the database lock, so
+        concurrent callers cannot all observe the same count and slip past
+        the limit.
+        """
         cutoff = self._cutoff_iso(window_seconds)
-        self._execute("DELETE FROM rate_limit_hits WHERE hit_at <= ?", (cutoff,))
-        count = self._execute(
-            "SELECT COUNT(*) FROM rate_limit_hits "
-            "WHERE limiter_key = ? AND hit_at > ?",
-            (key, cutoff),
-        ).fetchone()[0]
-        if count >= max_requests:
+        with self._lock:
+            self._execute("DELETE FROM rate_limit_hits WHERE hit_at <= ?", (cutoff,))
+            count = self._execute(
+                "SELECT COUNT(*) FROM rate_limit_hits "
+                "WHERE limiter_key = ? AND hit_at > ?",
+                (key, cutoff),
+            ).fetchone()[0]
+            if count >= max_requests:
+                self._commit()
+                return False
+            self._execute(
+                "INSERT INTO rate_limit_hits (limiter_key, hit_at) VALUES (?, ?)",
+                (key, utcnow_iso()),
+            )
             self._commit()
-            return False
-        self._execute(
-            "INSERT INTO rate_limit_hits (limiter_key, hit_at) VALUES (?, ?)",
-            (key, utcnow_iso()),
-        )
-        self._commit()
-        return True
+            return True
 
     def record_login_failure(self, key: str) -> None:
         self._execute(
@@ -622,15 +628,44 @@ class Database:
     def login_is_locked(self, key: str, max_attempts: int,
                         lockout_seconds: float) -> bool:
         cutoff = self._cutoff_iso(lockout_seconds)
-        self._execute(
-            "DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
-        count = self._execute(
-            "SELECT COUNT(*) FROM login_attempts "
-            "WHERE limiter_key = ? AND attempted_at > ?",
-            (key, cutoff),
-        ).fetchone()[0]
-        self._commit()
-        return count >= max_attempts
+        with self._lock:
+            self._execute(
+                "DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
+            count = self._execute(
+                "SELECT COUNT(*) FROM login_attempts "
+                "WHERE limiter_key = ? AND attempted_at > ?",
+                (key, cutoff),
+            ).fetchone()[0]
+            self._commit()
+            return count >= max_attempts
+
+    def record_login_attempt(self, key: str, max_attempts: int,
+                             lockout_seconds: float) -> bool:
+        """Atomically check-and-record a login attempt.
+
+        Returns True if the key is already locked (attempt blocked, nothing
+        recorded); otherwise records the attempt under the lock and returns
+        False. The login handler records *before* verifying the password, so
+        parallel guesses cannot all pass the check first.
+        """
+        cutoff = self._cutoff_iso(lockout_seconds)
+        with self._lock:
+            self._execute(
+                "DELETE FROM login_attempts WHERE attempted_at <= ?", (cutoff,))
+            count = self._execute(
+                "SELECT COUNT(*) FROM login_attempts "
+                "WHERE limiter_key = ? AND attempted_at > ?",
+                (key, cutoff),
+            ).fetchone()[0]
+            if count >= max_attempts:
+                self._commit()
+                return True
+            self._execute(
+                "INSERT INTO login_attempts (limiter_key, attempted_at) VALUES (?, ?)",
+                (key, utcnow_iso()),
+            )
+            self._commit()
+            return False
 
     def reset_login_failures(self, key: str) -> None:
         self._execute(

@@ -214,10 +214,13 @@ would lose data on every restart).
 
 > **Upgrading an existing project?** Run
 > [`supabase_migration_security.sql`](supabase_migration_security.sql)
-> **before** deploying the version of the code that uses the new tables.
-> The migration is idempotent and does not alter existing rows. Deploying
-> the new code first would make form/login endpoints return 503 until the
-> migration has been applied (by design — no silent fallback).
+> **before** deploying the version of the code that uses the new tables, and
+> [`supabase_migration_atomic_limits.sql`](supabase_migration_atomic_limits.sql)
+> **before** deploying the version with atomic rate limits/login lockouts.
+> Both migrations are idempotent and do not alter or delete existing rows.
+> Deploying the new code first would make form/login endpoints return 503
+> until the migrations have been applied (by design — no silent fallback,
+> and never a non-atomic downgrade).
 
 **Security model:** RLS is enabled on every table with **no** permissive
 policies, and table privileges are revoked from the `anon`/`authenticated`
@@ -234,12 +237,24 @@ In Render's **Environment** tab (or via `render.yaml`), set:
   key**. **Never commit this value, paste it into frontend code, or log it.**
 * `ADMIN_PASSWORD` — your chosen administrator password (required; used to
   create the admin account on first run in Supabase).
+* `REQUIRE_SUPABASE` — set to `true` in production (already in
+  `render.yaml`). With this switch on, the service **refuses to start**
+  unless both Supabase variables are configured, so a Render deploy can
+  never silently fall back to the ephemeral SQLite file. Leave it unset
+  for local Windows development/testing.
 * `DEMO_MODE` — `true` for the public demonstration.
 
 `DATABASE_PATH` is then unnecessary in production: when both Supabase
 variables are set, Supabase takes precedence and SQLite is not used. If only
-one Supabase variable is set, the app reports a clear misconfiguration error
-and refuses to start rather than silently falling back to temporary storage.
+one Supabase variable is set — or `REQUIRE_SUPABASE=true` and either is
+missing — the app reports a clear misconfiguration error and refuses to
+start rather than silently falling back to temporary storage.
+
+**Python version:** `runtime.txt` pins **`python-3.14.10`** (a patched
+3.14 release), matching Render's live runtime, the `PYTHON_VERSION`
+environment variable in `render.yaml`, and the GitHub Actions workflow
+(`.github/workflows/gunicorn-smoke.yml`) — build, production, and CI all run
+the same interpreter version.
 
 ### Step 3 — Deploy
 
@@ -247,7 +262,7 @@ and refuses to start rather than silently falling back to temporary storage.
 2. In Render, create a new **Web Service** and connect the repository, or use
    the `render.yaml` Blueprint.
 3. Deploy. The configured commands are:
-   * **Build:** `python -m compileall app.py database.py security.py supabase_db.py wsgi.py`
+   * **Build:** `pip install -r requirements.txt && python -m compileall app.py database.py security.py supabase_db.py wsgi.py`
    * **Start:** `gunicorn wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 --access-logfile - --error-logfile -`
 
 The site will then be available at your `*.onrender.com` URL (Render provides
@@ -316,7 +331,8 @@ accepted (all validation, rate limiting, and spam protections still apply).
 To launch publicly:
 
 1. Club-approved Privacy Policy retention terms (see `privacy.html`).
-2. Run `supabase_migration_security.sql` if you have not already.
+2. Run `supabase_migration_security.sql` and
+   `supabase_migration_atomic_limits.sql` if you have not already.
 3. Commit, push, and let Render deploy.
 4. In Render, set `DEMO_MODE=false` (and mirror the change in `render.yaml`
    so a future Blueprint sync doesn't revert it), then restart/redeploy.
@@ -348,6 +364,27 @@ management commands (`--seed`, `--reset-admin-password`); `python wsgi.py`
 also runs the same WSGI app locally via `wsgiref` for parity checks. The
 only added dependency is Gunicorn itself (`requirements.txt`); the
 application logic remains standard-library only.
+
+**Python version:** production (`runtime.txt` + `PYTHON_VERSION` in
+`render.yaml`) and CI (`.github/workflows/gunicorn-smoke.yml`) are all
+pinned to **Python 3.14.10** — the patched release Render actually runs —
+so what is tested is what is deployed.
+
+**HEAD requests** are fully supported: `HEAD` runs the identical GET logic
+(routing, authentication, security headers, `Content-Length`) but suppresses
+the response body, satisfying uptime monitors and caches without bypassing
+any protection (unauthenticated `HEAD` on admin endpoints still returns
+`401` with an empty body).
+
+**Atomic rate limits / login lockout:** check-and-record is a single atomic
+operation on both backends. SQLite performs purge/count/insert under the
+database lock; Supabase calls the Postgres functions `rate_limit_allow()`
+and `record_login_attempt()` (see
+`supabase_migration_atomic_limits.sql`), which serialize per key with
+`pg_advisory_xact_lock`. Login attempts are recorded **before** the password
+is verified, so parallel guesses cannot slip past the lockout check. If the
+RPC functions are missing in the live project, limiter endpoints fail loudly
+with `503` and a migration hint — never a silent non-atomic fallback.
 
 **Preview before switching production (two safe options):**
 
@@ -434,8 +471,10 @@ notices appear under both forms. Future presidents: see
   (minimum 12 characters), and session tokens are random, expiring values
   validated on every request. Changing the password revokes all sessions.
 * Public form endpoints are rate limited (5 requests per minute per client;
-  counters persist in the database), and repeated failed logins trigger a
-  temporary, database-backed lockout.
+  counters persist in the database and are checked-and-recorded atomically),
+  and repeated failed logins trigger a temporary, database-backed lockout
+  recorded atomically **before** password verification, so concurrent
+  requests cannot bypass either limit.
 * Every response carries security headers (`Content-Security-Policy` —
   same-origin scripts/styles with inline allowances for this single-file
   site, Google Fonts, and the avatar fallback host; `X-Content-Type-Options`,
@@ -450,7 +489,10 @@ notices appear under both forms. Future presidents: see
   policies: only the server's secret key (kept exclusively in Render
   environment variables) can access the data. If Supabase is configured but
   unreachable, the API returns a clear `503` and the server refuses to start
-  — it never silently falls back to temporary SQLite storage.
+  — it never silently falls back to temporary SQLite storage. In production
+  `REQUIRE_SUPABASE=true` (set in `render.yaml`) additionally makes Supabase
+  mandatory: the service refuses to start unless **both** Supabase variables
+  are configured.
 
 ## Project Structure
 
@@ -462,6 +504,7 @@ badminton-club-website/
 ├── supabase_db.py    # Supabase/PostgREST database (production)
 ├── supabase_setup.sql# Supabase schema, indexes, RLS setup (fresh installs)
 ├── supabase_migration_security.sql # incremental migration (existing installs)
+├── supabase_migration_atomic_limits.sql # atomic limiter RPCs (existing installs)
 ├── security.py       # rate limiting, login lockout, spam heuristics
 ├── test_app.py       # automated tests (unittest)
 ├── index.html        # public homepage
@@ -469,8 +512,8 @@ badminton-club-website/
 ├── events.html       # events calendar
 ├── submissions.html  # administrator dashboard
 ├── HANDOVER.md       # leadership handover & operations guide
-├── requirements.txt  # empty (standard library only)
-├── runtime.txt       # pinned Python version for Render
+├── requirements.txt  # gunicorn (production server; app code is stdlib-only)
+├── runtime.txt       # pinned Python version for Render (3.14.10)
 ├── render.yaml       # Render Blueprint (deployment config)
 ├── README.md
 ├── .gitignore

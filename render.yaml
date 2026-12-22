@@ -6,6 +6,15 @@ services:
     buildCommand: pip install -r requirements.txt && python -m compileall app.py database.py security.py supabase_db.py wsgi.py
     startCommand: gunicorn wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120 --graceful-timeout 30 --access-logfile - --error-logfile -
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.10"
+        # Matches runtime.txt and CI (.github/workflows/gunicorn-smoke.yml).
+      - key: REQUIRE_SUPABASE
+        value: "true"
+        # Production safety switch: with this on, the service refuses to
+        # start (clear error) unless SUPABASE_URL + SUPABASE_SECRET_KEY are
+        # both configured -- it can never silently fall back to the
+        # ephemeral SQLite file. Local development leaves it unset.
       - key: ADMIN_PASSWORD
         sync: false
         # Set this in the Render dashboard (Environment tab). It is used as the

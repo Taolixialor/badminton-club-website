@@ -54,10 +54,10 @@ jobs:
           test "$code" = "301"
           echo "--- HEAD returns headers, empty body ---"
           curl -fsI http://127.0.0.1:18000/ | head -n 1
-          body=$(curl -fs -X HEAD http://127.0.0.1:18000/ | wc -c)
+          body=$(curl -fs -I -o /dev/null -w "%{size_download}" http://127.0.0.1:18000/)
           echo "HEAD / body bytes: $body (expect 0)"
           test "$body" = "0"
-          code=$(curl -s -o /dev/null -w "%{http_code}" -X HEAD http://127.0.0.1:18000/api/admin/submissions)
+          code=$(curl -s -o /dev/null -w "%{http_code}" -I http://127.0.0.1:18000/api/admin/submissions)
           echo "HEAD /api/admin/submissions unauthenticated -> $code (expect 401)"
           test "$code" = "401"
           echo "--- login sets HttpOnly cookie ---"

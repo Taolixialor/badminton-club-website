@@ -28,6 +28,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -619,6 +620,10 @@ class FakePostgrest:
         self.tables = {name: [] for name in self.TABLES}
         self.counters = {name: 0 for name in self.TABLES}
         self.fail = False
+        # When True, /rpc/* calls answer 404 PGRST202 like a project where
+        # supabase_migration_atomic_limits.sql has not been run yet.
+        self.rpc_missing = False
+        self._rpc_lock = threading.Lock()
 
     # -- helpers -----------------------------------------------------------
     @staticmethod
@@ -676,14 +681,18 @@ class FakePostgrest:
             raise self._http_error(url, 401, "401", "Invalid API key")
 
         parsed = urllib.parse.urlparse(url)
-        table = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        segments = parsed.path.rstrip("/").split("/")
+        method = req.get_method()
+        body = req.data
+        if len(segments) >= 2 and segments[-2] == "rpc":
+            payload = json.loads(body.decode()) if body else {}
+            return self._handle_rpc(url, segments[-1], payload)
+        table = segments[-1]
         if table not in self.tables:
             raise self._http_error(url, 404, "PGRST205",
                                    f"Could not find the table '{table}' in the schema cache")
         params = urllib.parse.parse_qs(parsed.query)
-        method = req.get_method()
         prefer = headers.get("prefer", "")
-        body = req.data
         payload = json.loads(body.decode()) if body else None
 
         if method == "GET":
@@ -753,6 +762,59 @@ class FakePostgrest:
 
         raise self._http_error(url, 405, "405", "Method not allowed")
 
+    # -- Postgres RPC functions (atomic limits) ------------------------------
+    def _handle_rpc(self, url, name, args):
+        """Serve /rpc/rate_limit_allow and /rpc/record_login_attempt.
+
+        Mirrors supabase_migration_atomic_limits.sql: purge expired rows,
+        count, and conditionally insert -- serialized per key with a lock
+        standing in for pg_advisory_xact_lock. An unknown (or simulated
+        missing) function answers 404 PGRST202 like real PostgREST.
+        """
+        known = ("rate_limit_allow", "record_login_attempt")
+        if self.rpc_missing or name not in known:
+            raise self._http_error(
+                url, 404, "PGRST202",
+                f"Could not find the function public.{name}")
+        with self._rpc_lock:
+            if name == "rate_limit_allow":
+                allowed = self._rpc_limit(args.get("p_key"),
+                                          int(args.get("p_max", 0)),
+                                          int(args.get("p_window_seconds", 0)),
+                                          "rate_limit_hits", "hit_at")
+                # SQL: returns false when at/over the limit, else records + true
+                return _FakeResponse(200, json.dumps(allowed).encode())
+            locked = not self._rpc_limit(args.get("p_key"),
+                                         int(args.get("p_max", 0)),
+                                         int(args.get("p_lockout_seconds", 0)),
+                                         "login_attempts", "attempted_at")
+            # SQL: returns true when already locked (records nothing),
+            # else records the attempt and returns false
+            return _FakeResponse(200, json.dumps(locked).encode())
+
+    def _rpc_limit(self, key, maximum, window_seconds, table, ts_field):
+        """Purge/count/insert under the RPC lock. True if a row was recorded."""
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=window_seconds)
+        rows = []
+        for row in self.tables[table]:
+            stamp = row.get(ts_field)
+            try:
+                when = datetime.fromisoformat(str(stamp))
+            except (TypeError, ValueError):
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if when > cutoff:
+                rows.append(row)
+        self.tables[table] = rows
+        if sum(1 for r in rows if r.get("limiter_key") == key) >= maximum:
+            return False
+        self.tables[table].append({
+            "limiter_key": key,
+            ts_field: datetime.now(timezone.utc).isoformat(),
+        })
+        return True
+
 
 # ---------------------------------------------------------------------------
 # Unit tests - Supabase database layer (via fake PostgREST transport)
@@ -798,6 +860,46 @@ class SupabaseUnitTests(unittest.TestCase):
         with self.assertRaises(DatabaseUnavailableError):
             create_database(path, environ={"SUPABASE_URL": "https://x.supabase.co"})
         self.assertFalse(os.path.exists(path))
+
+    def test_factory_require_supabase_refuses_sqlite(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        os.remove(path)  # ensure it does not exist
+        try:
+            # No Supabase credentials at all -> refuse to start.
+            with self.assertRaises(DatabaseUnavailableError):
+                create_database(path, environ={"REQUIRE_SUPABASE": "true"})
+            # Partially configured -> still refuse (never half-fallback).
+            with self.assertRaises(DatabaseUnavailableError):
+                create_database(path, environ={
+                    "REQUIRE_SUPABASE": "true",
+                    "SUPABASE_URL": "https://example.supabase.co",
+                })
+            self.assertFalse(os.path.exists(path))
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_factory_require_supabase_with_credentials_selects_supabase(self):
+        db = create_database(environ={
+            "REQUIRE_SUPABASE": "true",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_SECRET_KEY": "test-secret",
+        })
+        self.assertIsInstance(db, SupabaseDatabase)
+        self.assertEqual(db.backend, "supabase")
+
+    def test_factory_require_supabase_false_keeps_local_sqlite(self):
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            db = create_database(path, environ={"REQUIRE_SUPABASE": "false"})
+            try:
+                self.assertEqual(db.backend, "sqlite")
+            finally:
+                db.close()
+        finally:
+            os.remove(path)
 
     # -- CRUD ---------------------------------------------------------------
     def test_membership_and_duplicate(self):
@@ -1122,6 +1224,38 @@ class PersistentCounterTests(unittest.TestCase):
             reopened.close()
         self.db = Database(self.db_path)
 
+    def test_atomic_record_login_attempt_sqlite(self):
+        for _ in range(3):
+            self.assertFalse(self.db.record_login_attempt("k", 3, 60.0))
+        # Locked: blocked and nothing further recorded.
+        self.assertTrue(self.db.record_login_attempt("k", 3, 60.0))
+        self.assertTrue(self.db.login_is_locked("k", 3, 60.0))
+        self.db.reset_login_failures("k")
+        self.assertFalse(self.db.login_is_locked("k", 3, 60.0))
+
+    def test_concurrent_rate_limit_burst_capped_at_limit(self):
+        barrier = threading.Barrier(16)
+
+        def hit():
+            barrier.wait()
+            return self.db.rate_limit_allow("burst", 5, 60.0)
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(lambda _: hit(), range(16)))
+        self.assertEqual(sum(results), 5)  # exactly 5 allowed, 11 blocked
+
+    def test_concurrent_login_attempts_capped_at_max(self):
+        barrier = threading.Barrier(12)
+
+        def attempt():
+            barrier.wait()
+            return self.db.record_login_attempt("owner:9.9.9.9", 5, 900.0)
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            blocked = list(pool.map(lambda _: attempt(), range(12)))
+        self.assertEqual(blocked.count(False), 5)   # exactly 5 recorded
+        self.assertEqual(blocked.count(True), 7)    # rest locked out
+
     def test_delete_submission_and_activity_log(self):
         mid = self.db.add_membership("Del", "del-me@example.com", "Staff", "Beginner")
         self.assertTrue(self.db.delete_membership(mid))
@@ -1174,6 +1308,52 @@ class SupabaseHardeningUnitTests(unittest.TestCase):
         self.assertTrue(restarted.login_is_locked("u:1.2.3.4", 3, 60.0))
         restarted.reset_login_failures("u:1.2.3.4")
         self.assertFalse(restarted.login_is_locked("u:1.2.3.4", 3, 60.0))
+
+    def test_atomic_rate_limit_rpc(self):
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertTrue(self.db.rate_limit_allow("k", 2, 60.0))
+        self.assertFalse(self.db.rate_limit_allow("k", 2, 60.0))
+        # Only the two allowed hits were recorded in the backing table.
+        self.assertEqual(len(self.fake.tables["rate_limit_hits"]), 2)
+
+    def test_atomic_record_login_attempt_rpc(self):
+        for _ in range(3):
+            self.assertFalse(self.db.record_login_attempt("u:ip", 3, 60.0))
+        # Fourth attempt is locked out and records nothing further.
+        self.assertTrue(self.db.record_login_attempt("u:ip", 3, 60.0))
+        self.assertEqual(len(self.fake.tables["login_attempts"]), 3)
+
+    def test_atomic_rpc_concurrent_burst_respects_limit(self):
+        barrier = threading.Barrier(8)
+
+        def hit():
+            barrier.wait()
+            return self.db.rate_limit_allow("burst", 5, 60.0)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: hit(), range(8)))
+        self.assertEqual(sorted(results), [False, False, False,
+                                           True, True, True, True, True])
+        self.assertEqual(len(self.fake.tables["rate_limit_hits"]), 5)
+
+    def test_missing_atomic_rpc_functions_fail_loudly(self):
+        # Simulate a live project where the migration has not been run:
+        # the client must refuse to serve (503 upstream) rather than fall
+        # back to a non-atomic count-then-insert.
+        self.fake.rpc_missing = True
+        try:
+            with self.assertRaises(DatabaseUnavailableError):
+                self.db.rate_limit_allow("k", 2, 60.0)
+            with self.assertRaises(DatabaseUnavailableError):
+                self.db.record_login_attempt("k", 3, 60.0)
+        finally:
+            self.fake.rpc_missing = False
+
+    def test_record_login_attempt_used_by_login_flow(self):
+        # The handler prefers record_login_attempt when available; verify the
+        # fake's RPC path is what gets exercised (not table read+insert).
+        self.assertFalse(self.db.record_login_attempt("owner:9.9.9.9", 5, 900.0))
+        self.assertEqual(len(self.fake.tables["login_attempts"]), 1)
 
     def test_activity_log(self):
         self.db.log_admin_activity("owner", "event.create", "events/1")
@@ -1277,6 +1457,57 @@ class HardeningApiTests(unittest.TestCase):
         status, headers, _ = self._raw("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("content-security-policy", headers)
+
+    def test_head_home_matches_get_without_body(self):
+        get_status, get_headers, get_body = self._raw("GET", "/")
+        head_status, head_headers, head_body = self._raw("HEAD", "/")
+        self.assertEqual(get_status, 200)
+        self.assertEqual(head_status, 200)
+        self.assertEqual(head_body, b"")
+        # Metadata identical to GET so caches/monitors can rely on it.
+        self.assertEqual(head_headers.get("content-type"),
+                         get_headers.get("content-type"))
+        self.assertEqual(head_headers.get("content-length"),
+                         get_headers.get("content-length"))
+        self.assertEqual(int(head_headers.get("content-length")), len(get_body))
+        self.assertIn("content-security-policy", head_headers)
+
+    def test_head_api_status_has_no_body(self):
+        status, headers, body = self._raw("HEAD", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertGreater(int(headers.get("content-length", "0")), 0)
+
+    def test_head_does_not_bypass_admin_auth(self):
+        # Unauthenticated HEAD on a protected endpoint: 401, empty body.
+        status, _headers, body = self._raw("HEAD", "/api/admin/submissions")
+        self.assertEqual(status, 401)
+        self.assertEqual(body, b"")
+        # Authenticated HEAD: 200 with headers but still no body.
+        token = self._login()
+        status, _headers, body = self._raw(
+            "HEAD", "/api/admin/submissions",
+            headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+
+    def test_head_legacy_redirect_and_404_have_no_body(self):
+        # http.client (not urllib) so the 301 is observed directly.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("HEAD", "/events.html")
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 301)
+            self.assertEqual(body, b"")
+            self.assertTrue(resp.getheader("Location", "").endswith("/events"))
+            conn.request("HEAD", "/definitely-missing")
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 404)
+            self.assertEqual(body, b"")
+        finally:
+            conn.close()
 
     def test_cookie_login_and_authenticated_get(self):
         cookie, set_cookie = self._login_cookie()
@@ -1569,6 +1800,7 @@ class LaunchReadinessTests(unittest.TestCase):
             ("fan.jpeg", "images/fan.jpeg"),
             ("khang.jpeg", "images/khang.jpeg"),
             ("Taolixia.png", "images/Taolixia.png"),
+            ("hope schaefer kemps.jpg", "images/hope-schaefer-kemps.jpg"),
         ]
         for original, optimized in pairs:
             with self.subTest(image=original):
@@ -1584,6 +1816,18 @@ class LaunchReadinessTests(unittest.TestCase):
         self.assertIn("images/club-logo.png", index)
         self.assertIn("images/Morepicture (2).jpeg", index)
         self.assertIn("images/dana.jpeg", index)
+
+    def test_advisor_profile_present_and_separate_from_board(self):
+        index = self._page("index.html")
+        self.assertIn("images/hope-schaefer-kemps.jpg", index)
+        self.assertIn("Hope Schaefer Kemps", index)
+        self.assertIn("TRIO SSS/SSS STEM Success Coach", index)
+        # The advisor card is static markup outside the JS-injected board grid.
+        board_open = index.index('id="boardGrid"')
+        board_close = index.index("</div>", board_open)
+        advisor = index.index('class="board-card advisor-card"', board_close)
+        self.assertGreater(advisor, board_close)
+        self.assertIn("advisor-wrap", index)
 
 
 # ---------------------------------------------------------------------------
@@ -1825,6 +2069,64 @@ class WsgiSupabaseTests(unittest.TestCase):
             self.assertNotIn(b"test-secret", raw)
         finally:
             self.fake.fail = False
+
+    def test_head_via_wsgi_returns_headers_without_body(self):
+        _gs, _gh, get_body = self._call("GET", "/api/status")
+        status, headers, raw = self._call("HEAD", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"")
+        self.assertEqual(headers.get("content-length"), str(len(get_body)))
+
+    def test_head_home_via_wsgi_no_body(self):
+        status, headers, raw = self._call("HEAD", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"")
+        self.assertGreater(int(headers.get("content-length", "0")), 0)
+        self.assertIn("content-security-policy", headers)
+
+    def test_head_admin_requires_auth_via_wsgi(self):
+        status, _h, raw = self._call("HEAD", "/api/admin/submissions")
+        self.assertEqual(status, 401)
+        self.assertEqual(raw, b"")
+
+    def test_login_lockout_is_atomic_via_rpc(self):
+        # Five wrong passwords -> 401 each, recorded via the atomic RPC.
+        for _ in range(5):
+            status, _h, raw = self._call("POST", "/api/admin/login", {
+                "username": "owner", "password": "wrong-password-123"})
+            self.assertEqual(status, 401, raw)
+        self.assertEqual(len(self.fake.tables["login_attempts"]), 5)
+        # Sixth attempt is locked out (429) even with the CORRECT password,
+        # and nothing further is recorded.
+        status, _h, _raw = self._call("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123"})
+        self.assertEqual(status, 429)
+        self.assertEqual(len(self.fake.tables["login_attempts"]), 5)
+
+    def test_login_success_resets_atomic_counter(self):
+        for _ in range(3):
+            status, _h, _raw = self._call("POST", "/api/admin/login", {
+                "username": "owner", "password": "wrong-password-123"})
+            self.assertEqual(status, 401)
+        status, _h, raw = self._call("POST", "/api/admin/login", {
+            "username": "owner", "password": "test-password-123"})
+        self.assertEqual(status, 200, raw)
+        self.assertIn("token", json.loads(raw.decode()))
+        # reset_login_failures cleared the recorded attempts.
+        self.assertEqual(self.fake.tables["login_attempts"], [])
+
+    def test_missing_rpc_migration_surfaces_as_503(self):
+        # If the atomic-limit functions were never created in the live
+        # project, limiter calls fail loudly as 503 (never silently
+        # non-atomic).
+        self.fake.rpc_missing = True
+        try:
+            status, _h, raw = self._call("POST", "/api/admin/login", {
+                "username": "owner", "password": "wrong-password-123"})
+            self.assertEqual(status, 503)
+            self.assertNotIn(b"test-secret", raw)
+        finally:
+            self.fake.rpc_missing = False
 
 
 class GunicornAvailabilityTests(unittest.TestCase):

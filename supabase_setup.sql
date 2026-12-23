@@ -191,3 +191,63 @@ grant all on public.memberships, public.messages, public.events,
     to service_role;
 
 grant usage, select on all sequences in schema public to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Atomic rate-limit / login-lockout functions (advisory-lock serialized).
+-- Kept in sync with supabase_migration_atomic_limits.sql for existing projects.
+-- ---------------------------------------------------------------------------
+create or replace function public.rate_limit_allow(
+    p_key text, p_max int, p_window_seconds int
+) returns boolean
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+    v_count int;
+    v_cutoff timestamptz := now() - make_interval(secs => p_window_seconds);
+begin
+    perform pg_advisory_xact_lock(hashtextextended(p_key, 0));
+    delete from public.rate_limit_hits where hit_at <= v_cutoff;
+    select count(*) into v_count
+      from public.rate_limit_hits
+     where limiter_key = p_key and hit_at > v_cutoff;
+    if v_count >= p_max then
+        return false;
+    end if;
+    insert into public.rate_limit_hits (limiter_key, hit_at) values (p_key, now());
+    return true;
+end;
+$$;
+
+create or replace function public.record_login_attempt(
+    p_key text, p_max int, p_lockout_seconds int
+) returns boolean
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+    v_count int;
+    v_cutoff timestamptz := now() - make_interval(secs => p_lockout_seconds);
+begin
+    perform pg_advisory_xact_lock(hashtextextended(p_key, 0));
+    delete from public.login_attempts where attempted_at <= v_cutoff;
+    select count(*) into v_count
+      from public.login_attempts
+     where limiter_key = p_key and attempted_at > v_cutoff;
+    if v_count >= p_max then
+        return true;
+    end if;
+    insert into public.login_attempts (limiter_key, attempted_at) values (p_key, now());
+    return false;
+end;
+$$;
+
+revoke execute on function public.rate_limit_allow(text, int, int)
+    from public, anon, authenticated;
+revoke execute on function public.record_login_attempt(text, int, int)
+    from public, anon, authenticated;
+
+grant execute on function public.rate_limit_allow(text, int, int)
+    to service_role;
+grant execute on function public.record_login_attempt(text, int, int)
+    to service_role;

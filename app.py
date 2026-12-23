@@ -181,7 +181,8 @@ def json_response(handler, status: int, payload: dict, extra_headers=None) -> No
     for key, value in (extra_headers or {}).items():
         handler.send_header(key, value)
     handler.end_headers()
-    handler.wfile.write(body)
+    if not getattr(handler, "_head_only", False):
+        handler.wfile.write(body)
 
 
 def read_json_body(handler) -> dict:
@@ -280,6 +281,13 @@ class BadmintonHandler(BaseHTTPRequestHandler):
             self._route_get()
         except (DatabaseUnavailableError, SupabaseError) as exc:
             self._db_error_response(exc)
+
+    def do_HEAD(self):
+        # Identical routing/auth/status/headers to GET, but no body is
+        # written (the _head_only flag suppresses body writes in
+        # json_response/static/CSV paths while keeping Content-Length).
+        self._head_only = True
+        self.do_GET()
 
     def do_POST(self):
         try:
@@ -579,17 +587,31 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         # targeted brute-force and distributed guessing. Counters are stored
         # in the database, so lockouts survive application restarts.
         guard_key = f"{username.lower()}:{self._client_ip()}"
-        if self._login_is_locked(guard_key):
-            return json_response(self, 429, {
-                "error": "Too many failed login attempts. Please try again later."
-            })
-
-        admin = self._get_db().authenticate(username, password)
-        if admin is None:
-            self._record_login_failure(guard_key)
-            return json_response(self, 401, {"error": "Incorrect username or password."})
-
-        self._reset_login_failures(guard_key)
+        db = self._get_db()
+        if hasattr(db, "record_login_attempt"):
+            # Atomic check-and-record BEFORE password verification: parallel
+            # guesses cannot all slip past the lockout check while each is
+            # still hashing. A successful login resets the counter below.
+            if db.record_login_attempt(guard_key, LOGIN_MAX_ATTEMPTS,
+                                       LOGIN_LOCKOUT_SECONDS):
+                return json_response(self, 429, {
+                    "error": "Too many failed login attempts. Please try again later."
+                })
+            admin = db.authenticate(username, password)
+            if admin is None:
+                return json_response(self, 401, {"error": "Incorrect username or password."})
+            self._reset_login_failures(guard_key)
+        else:
+            # Fallback for backends without atomic attempt recording.
+            if self._login_is_locked(guard_key):
+                return json_response(self, 429, {
+                    "error": "Too many failed login attempts. Please try again later."
+                })
+            admin = db.authenticate(username, password)
+            if admin is None:
+                self._record_login_failure(guard_key)
+                return json_response(self, 401, {"error": "Incorrect username or password."})
+            self._reset_login_failures(guard_key)
         token = self._get_db().create_session(admin["id"])
         self._current_admin_username = admin["username"]
         self._log_activity("login", "", username=admin["username"])
@@ -674,7 +696,8 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         add_security_headers(self)
         self.end_headers()
-        self.wfile.write(body)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(body)
 
     def handle_submission_delete(self, path):
         """DELETE /api/admin/submissions/{memberships|messages}/{id}"""
@@ -843,7 +866,8 @@ class BadmintonHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         add_security_headers(self)
         self.end_headers()
-        self.wfile.write(data)
+        if not getattr(self, "_head_only", False):
+            self.wfile.write(data)
 
 
 # ---------------------------------------------------------------------------

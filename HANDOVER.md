@@ -38,6 +38,8 @@ to Supabase directly — they only talk to your Render server.
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_SECRET_KEY` | Secret/service-role key (server-only) |
 | `ADMIN_PASSWORD` | Password used to create the admin account the first time Supabase is empty |
+| `REQUIRE_SUPABASE` | `true` in production (set in `render.yaml`): the service refuses to start unless both Supabase variables exist — no silent SQLite fallback |
+| `PYTHON_VERSION` | `3.14.10` — matches `runtime.txt` and CI |
 | `DEMO_MODE` | `true` = fictional test submissions only (keep it on until the club approves real ones) |
 | `DATABASE_PATH` | Local SQLite file — ignored in production once Supabase is set |
 
@@ -136,7 +138,9 @@ Do these steps **together in one sitting** with the outgoing president:
 - [ ] **GitHub:** add the new president as owner/admin of the repository (or
       transfer repository ownership); remove personal access that is no
       longer needed. Confirm they can clone it and run
-      `python -m unittest test_app` locally (75 tests should pass).
+      `python -m unittest test_app` locally (the full suite — currently
+      145 tests — should pass, with 1 Gunicorn-only test skipped on
+      Windows; it runs on Linux in GitHub Actions).
 - [ ] **Render:** invite the new president to the team/service (or transfer
       the service); confirm they can see Environment settings and restart.
 - [ ] **Supabase:** invite the new president to the project/organization as
@@ -162,12 +166,26 @@ Do these steps **together in one sitting** with the outgoing president:
 - **Supabase free project:** pauses after 7 days without activity; restore
   from the dashboard. Database size/egress limits are generous for a club.
 - **Production server:** Render runs **Gunicorn** (`wsgi:application`,
-  1 worker × 8 threads on the free instance). The standard-library
+  1 worker × 8 threads on the free instance) on **Python 3.14.10** — pinned
+  in `runtime.txt`, `render.yaml` (`PYTHON_VERSION`), and GitHub Actions, so
+  CI tests the exact production interpreter. `HEAD` requests are fully
+  supported (same auth/headers as `GET`, empty body). The standard-library
   `http.server` path (`python app.py`) remains for local Windows testing
   and management commands only. Gunicorn requires Linux — it cannot run on
   Windows, so preview server changes on Render or a Linux machine.
+- **Mandatory Supabase in production:** `REQUIRE_SUPABASE=true` (in
+  `render.yaml`) makes the service refuse to start unless both
+  `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set — it can never silently
+  fall back to the ephemeral SQLite file. Local Windows testing leaves the
+  variable unset and keeps using SQLite.
 - **In-memory vs database counters:** rate limits and login lockouts are
-  stored in Supabase, so they survive restarts.
+  stored in Supabase, so they survive restarts, and they are enforced
+  **atomically** via the Postgres functions created by
+  `supabase_migration_atomic_limits.sql` (advisory-lock serialized;
+  concurrent requests cannot slip past a limit). If a future project is
+  missing those functions, limiter endpoints return a loud 503 with a
+  migration hint — run the SQL file in the Supabase SQL Editor before
+  deploying code that uses them.
 
 ## 6. Semesterly maintenance checklist
 

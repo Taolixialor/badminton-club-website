@@ -259,6 +259,8 @@
   .board-card .contact { font-size: 0.95rem; color: var(--gray); margin-bottom: 5px; }
   .board-card .contact a { color: var(--accent-dark); text-decoration: underline; }
   .board-card .bio { font-size: 0.9rem; color: var(--gray); margin-top: 18px; line-height: 1.7; }
+  .advisor-wrap { display: flex; justify-content: center; margin-top: 56px; }
+  .advisor-card { max-width: 430px; width: 100%; border-top: 7px solid var(--accent-dark); }
 
   .events { background: var(--light); }
   .events-intro { text-align: center; max-width: 760px; margin: 0 auto 48px; font-size: 1.1rem; color: var(--gray); line-height: 1.8; }
@@ -508,6 +510,21 @@
   <div class="leadership-intro" id="disp-leadershipIntro">Our executive board runs the club behind the scenes — from scheduling weekly play to organizing tournaments and promoting events on Instagram.</div>
   <div class="board-grid" id="boardGrid">
     <!-- board cards injected by JS -->
+  </div>
+
+  <!-- Club Advisor: the university-appointed advisor, presented separately
+       from the student executive board above (static content; not editable
+       through the admin dashboard). -->
+  <div class="advisor-wrap">
+    <div class="board-card advisor-card">
+      <div style="position:relative;width:190px;height:190px;margin:0 auto 24px;border-radius:50%;overflow:hidden;border:7px solid var(--accent);background:var(--light);">
+        <img src="images/hope-schaefer-kemps.jpg" alt="Hope Schaefer Kemps" class="board-photo-wrap" loading="lazy">
+      </div>
+      <div class="role">Club Advisor</div>
+      <h4>Hope Schaefer Kemps</h4>
+      <div class="contact">TRIO SSS/SSS STEM Success Coach</div>
+      <p class="bio">Hope serves as the club’s university advisor and is dedicated to supporting student success, academic development, and career readiness at UW–Oshkosh.</p>
+    </div>
   </div>
 </section>
 

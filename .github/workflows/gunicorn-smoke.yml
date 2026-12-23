@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.14.10 (matches Render runtime.txt)
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14.10"
 
       - name: Install dependencies (Gunicorn only)
         run: |
@@ -52,6 +52,14 @@ jobs:
           code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18000/events.html)
           echo "GET /events.html -> $code (expect 301)"
           test "$code" = "301"
+          echo "--- HEAD returns headers, empty body ---"
+          curl -fsI http://127.0.0.1:18000/ | head -n 1
+          body=$(curl -fs -I -o /dev/null -w "%{size_download}" http://127.0.0.1:18000/)
+          echo "HEAD / body bytes: $body (expect 0)"
+          test "$body" = "0"
+          code=$(curl -s -o /dev/null -w "%{http_code}" -I http://127.0.0.1:18000/api/admin/submissions)
+          echo "HEAD /api/admin/submissions unauthenticated -> $code (expect 401)"
+          test "$code" = "401"
           echo "--- login sets HttpOnly cookie ---"
           curl -s -i -X POST http://127.0.0.1:18000/api/admin/login \
             -H 'Content-Type: application/json' \
@@ -59,3 +67,43 @@ jobs:
             | grep -i "set-cookie: admin_session=" | grep -qi "httponly"
           echo "Gunicorn smoke test passed"
           kill "$(cat /tmp/gunicorn.pid)"
+
+  postgres-rpc:
+    # Applies supabase_migration_atomic_limits.sql to a throwaway PostgreSQL
+    # service container (never the live Supabase project) and verifies
+    # idempotency, role permissions, pinned search_path, and atomic
+    # check-and-record behaviour under real concurrent connections.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-password
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.14.10 (matches Render runtime.txt)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+
+      - name: Install pg8000 (pure-Python PostgreSQL driver)
+        run: python -m pip install pg8000
+
+      - name: Migration idempotency + permissions + concurrency checks
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: ci
+          PGPASSWORD: ci-password
+          PGDATABASE: ci
+        run: python .github/pg_atomic_limits_check.py

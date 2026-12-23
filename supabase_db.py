@@ -619,27 +619,54 @@ class SupabaseDatabase:
         return (datetime.now(timezone.utc)
                 - timedelta(seconds=window_seconds)).isoformat()
 
+    def _call_rpc(self, name: str, payload: dict) -> bool:
+        """Call a Postgres function via PostgREST RPC and return its boolean.
+
+        The functions (see supabase_migration_atomic_limits.sql) serialize
+        per-key with an advisory lock, making check-and-record atomic across
+        concurrent requests/workers. A missing function fails loudly with a
+        migration hint -- there is deliberately no non-atomic fallback.
+        """
+        try:
+            data = self._request(
+                "POST", f"rpc/{name}", payload=payload,
+                prefer="return=representation",
+            )
+        except SupabaseError as exc:
+            if exc.code == "PGRST202" or exc.status == 404:
+                raise DatabaseUnavailableError(
+                    f"Supabase RPC {name}() is missing; run "
+                    "supabase_migration_atomic_limits.sql in the Supabase "
+                    "SQL Editor before deploying this code."
+                ) from exc
+            raise
+        if isinstance(data, bool):
+            return data
+        if isinstance(data, list):
+            return bool(data[0]) if data else False
+        return bool(data)
+
     def rate_limit_allow(self, key: str, max_requests: int,
                          window_seconds: float) -> bool:
-        """Record a hit for *key*; return False if the limit is exceeded."""
-        cutoff = self._cutoff_iso(window_seconds)
-        self._request(
-            "DELETE", "rate_limit_hits",
-            params={"hit_at": f"lte.{cutoff}"},
-            prefer="return=minimal",
-        )
-        count = self._count("rate_limit_hits", filters={
-            "limiter_key": f"eq.{key}",
-            "hit_at": f"gt.{cutoff}",
+        """Atomically record a hit; return False if the limit is exceeded."""
+        return self._call_rpc("rate_limit_allow", {
+            "p_key": key,
+            "p_max": int(max_requests),
+            "p_window_seconds": int(window_seconds),
         })
-        if count >= max_requests:
-            return False
-        self._request(
-            "POST", "rate_limit_hits",
-            payload={"limiter_key": key, "hit_at": utcnow_iso()},
-            prefer="return=minimal",
-        )
-        return True
+
+    def record_login_attempt(self, key: str, max_attempts: int,
+                             lockout_seconds: float) -> bool:
+        """Atomically check-and-record a login attempt.
+
+        Returns True if already locked (blocked, nothing recorded);
+        otherwise records the attempt and returns False.
+        """
+        return self._call_rpc("record_login_attempt", {
+            "p_key": key,
+            "p_max": int(max_attempts),
+            "p_lockout_seconds": int(lockout_seconds),
+        })
 
     def record_login_failure(self, key: str) -> None:
         self._request(
@@ -727,13 +754,27 @@ def create_database(db_path: str = DB_FILENAME, environ=None):
     * If **both** ``SUPABASE_URL`` and a secret key are set -> Supabase.
     * If **only one** of them is set -> ``DatabaseUnavailableError``
       (misconfiguration is reported, never masked by switching to SQLite).
-    * If neither is set -> local SQLite at *db_path* (development/tests).
+    * If ``REQUIRE_SUPABASE`` is truthy, Supabase is mandatory: unless both
+      variables are set this raises ``DatabaseUnavailableError`` -- a
+      production safety switch so a service with deleted/missing Supabase
+      env vars refuses to start instead of silently using ephemeral SQLite.
+    * If neither is set (and not required) -> local SQLite at *db_path*
+      (development/tests).
     """
     env = os.environ if environ is None else environ
     url = (env.get("SUPABASE_URL") or "").strip()
     key = (env.get("SUPABASE_SECRET_KEY") or "").strip()
     if not key:
         key = (env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+
+    require = (env.get("REQUIRE_SUPABASE") or "").strip().lower() in (
+        "1", "true", "yes", "on")
+    if require and not (url and key):
+        raise DatabaseUnavailableError(
+            "REQUIRE_SUPABASE is set but SUPABASE_URL / SUPABASE_SECRET_KEY "
+            "are not both configured. Refusing to fall back to temporary "
+            "SQLite storage."
+        )
 
     if url or key:
         if not url or not key:
